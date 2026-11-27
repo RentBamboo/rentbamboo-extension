@@ -23,6 +23,7 @@ const configs = [
   { ...common, entryPoints: [join(root, "src/background/service-worker.ts")], outfile: join(outdir, "background.js") },
   { ...common, entryPoints: [join(root, "src/content/main/driver.ts")], outfile: join(outdir, "content-main.js") },
   { ...common, entryPoints: [join(root, "src/content/isolated-bridge.ts")], outfile: join(outdir, "content-bridge.js") },
+  { ...common, entryPoints: [join(root, "src/content/rb-bridge.ts")], outfile: join(outdir, "rb-bridge.js") },
   { ...common, entryPoints: [join(root, "src/popup/index.tsx")], outfile: join(outdir, "popup.js") },
 ];
 

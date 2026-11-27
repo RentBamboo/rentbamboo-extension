@@ -48,15 +48,24 @@ export function Popup() {
       groups: TodoGroup[];
     }>;
     if (!res || !res.ok) {
-      setError(
-        res?.reason
-          ? `${res.reason} (${res.status})`
-          : "Could not load your queue. Are you signed into RentBamboo?",
-      );
+      if (res?.reason === "no-rb-tab") {
+        setError("Open a RentBamboo tab first (see the button below).");
+      } else {
+        setError(
+          res?.reason
+            ? `${res.reason} (${res.status})`
+            : "Could not load your queue. Are you signed into RentBamboo?",
+        );
+      }
     } else {
       setGroups(res.data?.groups ?? []);
     }
     setLoading(false);
+  };
+
+  const openRb = async () => {
+    await chrome.runtime.sendMessage({ type: "open-rb" });
+    setStatus("Opening RentBamboo… sign in there if needed, then click Refresh.");
   };
 
   useEffect(() => {
@@ -128,6 +137,11 @@ export function Popup() {
       </label>
       {loading && <p>Loading…</p>}
       {error && <p style={{ color: "#b00", fontSize: 12 }}>{error}</p>}
+      {error && error.includes("RentBamboo tab") && (
+        <button onClick={openRb} style={{ fontSize: 12, marginBottom: 8 }}>
+          Open RentBamboo
+        </button>
+      )}
       {!loading && !error && groups.length === 0 && (
         <p style={{ fontSize: 13 }}>Nothing due right now. Check back when a listing is queued.</p>
       )}
