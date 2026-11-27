@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "RentBamboo — Facebook Marketplace",
+  "version": "0.1.0",
+  "description": "Post your RentBamboo listings to Facebook Marketplace. Fills the rental composer for you; you review and click Publish.",
+  "permissions": ["cookies", "storage", "tabs", "alarms"],
+  "host_permissions": [
+    "https://app.rentbamboo.com/*",
+    "https://www.facebook.com/*",
+    "https://facebook.com/*",
+    "https://web.facebook.com/*",
+    "https://utfs.io/*",
+    "https://*.utfs.io/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "RentBamboo Marketplace"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.facebook.com/marketplace/*",
+        "https://facebook.com/marketplace/*",
+        "https://web.facebook.com/marketplace/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.facebook.com/marketplace/*",
+        "https://facebook.com/marketplace/*",
+        "https://web.facebook.com/marketplace/*"
+      ],
+      "js": ["content-main.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

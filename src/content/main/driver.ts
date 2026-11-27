@@ -1,0 +1,167 @@
+/**
+ * MAIN-world composer driver. Runs in the page's JS world. Receives a fill
+ * job from the isolated bridge, fills the rental composer, and stops at the
+ * Publish button. It NEVER clicks Publish or Save — that is the assisted-
+ * publish contract.
+ */
+import type { FbPayload, FillReport } from "../../shared/types";
+import { injectPhotos, pickCombobox, clickSwitch, setText, selectAddress } from "./field-map";
+import { detectOutcome } from "./outcome";
+
+const VERSION = "0.1.0";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function makeReport(): FillReport {
+  return {
+    version: VERSION,
+    steps: [],
+    errors: [],
+    next: { found: false, ariaDisabled: null },
+    step2: { url: "", publishFound: false },
+    addressUnresolved: false,
+  };
+}
+
+async function fillCreate(payload: FbPayload, report: FillReport) {
+  const steps = report.steps;
+  const err = (m: string) => report.errors.push(m);
+
+  // 1. Photos
+  try {
+    await injectPhotos(payload.photos, steps);
+  } catch (e) {
+    err(`photos: ${errMsg(e)}`);
+  }
+
+  // 2. Rent + rental type
+  try {
+    await pickCombobox(/home for sale or rent/i, /^rent$/i, "rent", steps);
+    await pickCombobox(
+      /rental type/i,
+      new RegExp(payload.propertyType, "i"),
+      "rentalType",
+      steps,
+    );
+  } catch (e) {
+    err(`type: ${errMsg(e)}`);
+  }
+
+  // 3. Beds / baths / price
+  setText(/bedrooms/i, String(payload.bedrooms), "beds", steps);
+  setText(/bathrooms/i, String(payload.bathrooms), "baths", steps);
+  setText(/price/i, String(payload.price), "price", steps);
+
+  // 4. Address (fail-safe)
+  try {
+    const addr = await selectAddress(payload.address, steps);
+    if (addr.unresolved) {
+      report.addressUnresolved = true;
+      report.addressFinal = addr.finalValue;
+    } else {
+      report.addressCommitted = true;
+      report.addressFinal = addr.finalValue;
+    }
+  } catch (e) {
+    err(`address: ${errMsg(e)}`);
+    report.addressUnresolved = true;
+  }
+
+  // 5. Description + advanced details
+  setText(/description/i, payload.description, "description", steps);
+  if (payload.squareFootage != null) {
+    setText(/square feet/i, String(payload.squareFootage), "sqft", steps);
+  }
+  try {
+    if (payload.laundry) {
+      const label = {
+        in_unit: "In-unit laundry",
+        in_building: "Laundry in building",
+        available: "Laundry available",
+        none: "None",
+      }[payload.laundry];
+      await pickCombobox(/laundry/i, new RegExp(label, "i"), "laundry", steps);
+    }
+    if (payload.parking) {
+      const label = {
+        garage: "Garage parking",
+        street: "Street parking",
+        off_street: "Off-street parking",
+        available: "Parking available",
+        none: "None",
+      }[payload.parking];
+      await pickCombobox(/parking/i, new RegExp(label, "i"), "parking", steps);
+    }
+    if (payload.airConditioning) {
+      await pickCombobox(/air conditioning/i, /central|air/i, "ac", steps);
+    }
+    if (payload.heating) {
+      await pickCombobox(/heating/i, /central/i, "heating", steps);
+    }
+  } catch (e) {
+    err(`amenities: ${errMsg(e)}`);
+  }
+
+  // 6. Pets
+  try {
+    await clickSwitch(/cat friendly/i, payload.pets.cats, "cats", steps);
+    await clickSwitch(/dog friendly/i, payload.pets.dogs, "dogs", steps);
+  } catch (e) {
+    err(`pets: ${errMsg(e)}`);
+  }
+
+  // 7. Promote listing must stay OFF (would turn the listing into a paid ad)
+  try {
+    await clickSwitch(/promote listing/i, false, "promote", steps);
+  } catch (e) {
+    err(`promote: ${errMsg(e)}`);
+  }
+}
+
+async function clickNextAndDetect(report: FillReport) {
+  const steps = report.steps;
+  const btn = Array.from(document.querySelectorAll<HTMLElement>('[role="button"],button')).find(
+    (b) => (b.textContent || "").trim() === "Next",
+  );
+  report.next = btn
+    ? { found: true, ariaDisabled: btn.getAttribute("aria-disabled") }
+    : { found: false, ariaDisabled: null };
+  steps.push(`next: ${JSON.stringify(report.next)}`);
+
+  if (report.addressUnresolved) {
+    steps.push("FAIL-SAFE: address unresolved, not clicking Next");
+    report.step2 = { url: location.href, publishFound: false, skipped: "address_unresolved" };
+    return;
+  }
+  if (btn && btn.getAttribute("aria-disabled") !== "true") {
+    btn.click();
+    await sleep(2500);
+  }
+  report.step2 = detectOutcome();
+  steps.push(`step2: ${JSON.stringify(report.step2)}`);
+}
+
+export async function runFill(payload: FbPayload): Promise<FillReport> {
+  const report = makeReport();
+  await fillCreate(payload, report);
+  await clickNextAndDetect(report);
+  return report;
+}
+
+// Bridge entry: the isolated-world bridge sends a job here.
+window.addEventListener("message", (ev) => {
+  if (ev.source !== window) return;
+  const msg = ev.data;
+  if (!msg || msg.type !== "rb-fill-job") return;
+  runFill(msg.payload)
+    .then((report) => window.postMessage({ type: "rb-fill-report", report }, "*"))
+    .catch((e) =>
+      window.postMessage(
+        {
+          type: "rb-fill-report",
+          report: { ...makeReport(), errors: [`fill crashed: ${errMsg(e)}`] },
+        },
+        "*",
+      ),
+    );
+});

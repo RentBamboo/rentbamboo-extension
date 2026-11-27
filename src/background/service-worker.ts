@@ -1,0 +1,198 @@
+/**
+ * Extension service worker. Owns the RB API client (rides the member's Clerk
+ * session via `credentials: "include"`), the per-tab job session, photo
+ * fetching, and claim/report lifecycle. No tokens are stored anywhere — the
+ * extension is authorized by the member's live RentBamboo session.
+ */
+import type { FbJob, FillReport } from "../shared/types";
+
+const RB_BASE = "https://app.rentbamboo.com";
+
+/* ── RB API client ─────────────────────────────────────────────── */
+
+interface ApiResult<T> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  reason?: string;
+}
+
+async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(`${RB_BASE}${path}`, {
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+    const body = res.status === 204 ? null : await res.json().catch(() => null);
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: null, reason: (body as { message?: string })?.message };
+    }
+    return { ok: true, status: res.status, data: body as T };
+  } catch (e) {
+    return { ok: false, status: 0, data: null, reason: `network: ${(e as Error).message}` };
+  }
+}
+
+export async function getState() {
+  return rb<unknown>("/api/marketplace/extension/state");
+}
+
+export async function getTodo() {
+  return rb<unknown>("/api/marketplace/extension/todo");
+}
+
+export async function claim(listingId: string, fbUserId: string) {
+  return rb<unknown>("/api/marketplace/extension/claim", {
+    method: "POST",
+    body: JSON.stringify({ listingId, fbUserId }),
+  });
+}
+
+export async function release(listingId: string) {
+  return rb<unknown>("/api/marketplace/extension/release", {
+    method: "POST",
+    body: JSON.stringify({ listingId }),
+  });
+}
+
+export async function report(listingId: string, outcome: Record<string, unknown>) {
+  return rb<unknown>("/api/marketplace/extension/report", {
+    method: "POST",
+    body: JSON.stringify({ listingId, outcome }),
+  });
+}
+
+export async function getFbUserId(): Promise<string | null> {
+  try {
+    const cookie = await chrome.cookies.get({ url: "https://www.facebook.com", name: "c_user" });
+    return cookie?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/* ── Per-tab job session ───────────────────────────────────────── */
+
+interface ActiveJob {
+  listingId: string;
+  tabId: number;
+  claimedAt: number;
+}
+
+async function getActive(): Promise<ActiveJob | null> {
+  const r = await chrome.storage.session.get("activeJob");
+  return (r.activeJob as ActiveJob) || null;
+}
+async function setActive(job: ActiveJob | null) {
+  await chrome.storage.session.set({ activeJob: job });
+}
+
+/* ── Messages from popup / content ─────────────────────────────── */
+
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
+  const m = msg as {
+    type?: string;
+    job?: FbJob;
+    report?: FillReport;
+    tabId?: number;
+  } | null;
+
+  if (m?.type === "get-fb-user-id") {
+    getFbUserId().then((id) => sendResponse(id));
+    return true;
+  }
+
+  if (m?.type === "start-job" && m.job) {
+    handleStartJob(m.job, m.tabId).then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "fill-report" && m.report && sender.tab?.id) {
+    handleFillReport(sender.tab.id, m.report).then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "release") {
+    handleRelease(m.job?.listingId ?? "").then((r) => sendResponse(r));
+    return true;
+  }
+
+  return undefined;
+});
+
+async function handleStartJob(job: FbJob, tabId?: number): Promise<{ ok: boolean; reason?: string }> {
+  if (!tabId) return { ok: false, reason: "no tab" };
+  const fbUserId = await getFbUserId();
+  if (!fbUserId) {
+    return { ok: false, reason: "not signed into Facebook" };
+  }
+  const claimRes = await claim(job.listingId, fbUserId);
+  if (!claimRes.ok) {
+    return { ok: false, reason: claimRes.reason ?? `claim failed (${claimRes.status})` };
+  }
+  await setActive({ listingId: job.listingId, tabId, claimedAt: Date.now() });
+  // Wait for the composer tab to finish loading so its content script is
+  // injected, then hand the job to the MAIN-world driver.
+  await waitForTabLoad(tabId);
+  await chrome.tabs.sendMessage(tabId, { type: "start-job", job }).catch(() => {});
+  return { ok: true };
+}
+
+function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      resolve();
+    };
+    const onUpdated = (id: number, info: { status?: string }) => {
+      if (id === tabId && info.status === "complete") done();
+    };
+    const onRemoved = (id: number) => {
+      if (id === tabId) done();
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    setTimeout(done, timeoutMs);
+  });
+}
+
+async function handleFillReport(tabId: number, fillReport: FillReport) {
+  const active = await getActive();
+  if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
+  const payload = fillReport.addressUnresolved
+    ? { outcome: "error", message: "address_unresolved" }
+    : { outcome: "prepared" };
+  const r = await report(active.listingId, payload);
+  return { ok: r.ok, reason: r.reason };
+}
+
+async function handleRelease(listingId: string) {
+  const active = await getActive();
+  if (!active) return { ok: true };
+  if (listingId && active.listingId !== listingId) return { ok: true };
+  const r = await release(active.listingId);
+  await setActive(null);
+  return { ok: r.ok, reason: r.reason };
+}
+
+/* ── Tab lifecycle: release a job when its tab closes ──────────── */
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const active = await getActive();
+  if (active && active.tabId === tabId) {
+    await release(active.listingId);
+    await setActive(null);
+  }
+});
+
+chrome.alarms.create("claim-ttl", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== "claim-ttl") return;
+  const active = await getActive();
+  if (active && Date.now() - active.claimedAt > 30 * 60 * 1000) {
+    await release(active.listingId);
+    await setActive(null);
+  }
+});
