@@ -6,7 +6,12 @@
  */
 import type { FbJob, FillReport } from "../shared/types";
 
-const RB_BASE = "https://app.rentbamboo.com";
+const RB_BASE_DEFAULT = "https://app.rentbamboo.com";
+
+async function getRbBase(): Promise<string> {
+  const r = await chrome.storage.local.get("rbBase");
+  return (r.rbBase as string) || RB_BASE_DEFAULT;
+}
 
 /* ── RB API client ─────────────────────────────────────────────── */
 
@@ -19,7 +24,8 @@ interface ApiResult<T> {
 
 async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
-    const res = await fetch(`${RB_BASE}${path}`, {
+    const base = await getRbBase();
+    const res = await fetch(`${base}${path}`, {
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       ...init,
@@ -96,10 +102,34 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     job?: FbJob;
     report?: FillReport;
     tabId?: number;
+    base?: string;
+    outcome?: Record<string, unknown>;
   } | null;
 
   if (m?.type === "get-fb-user-id") {
     getFbUserId().then((id) => sendResponse(id));
+    return true;
+  }
+
+  if (m?.type === "rb-todo") {
+    getTodo().then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "rb-state") {
+    getState().then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "get-rb-base") {
+    getRbBase().then((base) => sendResponse(base));
+    return true;
+  }
+
+  if (m?.type === "set-rb-base" && typeof m.base === "string") {
+    chrome.storage.local
+      .set({ rbBase: m.base || RB_BASE_DEFAULT })
+      .then(() => sendResponse({ ok: true, base: m.base || RB_BASE_DEFAULT }));
     return true;
   }
 
@@ -110,6 +140,13 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 
   if (m?.type === "fill-report" && m.report && sender.tab?.id) {
     handleFillReport(sender.tab.id, m.report).then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "publish-outcome" && m.outcome && sender.tab?.id) {
+    handlePublishOutcome(sender.tab.id, m.outcome as Record<string, unknown>).then((r) =>
+      sendResponse(r),
+    );
     return true;
   }
 
@@ -161,10 +198,22 @@ function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {
 async function handleFillReport(tabId: number, fillReport: FillReport) {
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
-  const payload = fillReport.addressUnresolved
-    ? { outcome: "error", message: "address_unresolved" }
-    : { outcome: "prepared" };
-  const r = await report(active.listingId, payload);
+  // The fill completing is not a terminal state — the row stays claimed
+  // while the member reviews. Only an unresolved address is fatal to the
+  // fill: report it so the backoff requeues the row for a retry.
+  if (fillReport.addressUnresolved) {
+    const r = await report(active.listingId, { outcome: "error", message: "address_unresolved" });
+    await setActive(null);
+    return { ok: r.ok, reason: r.reason };
+  }
+  return { ok: true };
+}
+
+async function handlePublishOutcome(tabId: number, outcome: Record<string, unknown>) {
+  const active = await getActive();
+  if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
+  const r = await report(active.listingId, outcome);
+  await setActive(null);
   return { ok: r.ok, reason: r.reason };
 }
 

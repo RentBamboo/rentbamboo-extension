@@ -6,56 +6,80 @@ interface TodoRow {
   title: string;
   price: number;
   action: "create" | "edit" | "remove";
-  scheduledAt: string;
+  scheduledAt: string | null;
   payload: FbJob["payload"];
   fbItemId?: string | null;
   fbListingUrl?: string | null;
 }
 
 interface TodoGroup {
+  teamId: string;
   teamName: string;
   accountName: string;
   fbUserId: string | null;
   postedToday: number;
   maxPerDay: number;
+  capNote: string | null;
   rows: TodoRow[];
 }
 
 const FB_COMPOSER = "https://www.facebook.com/marketplace/create/rental";
+const LOCAL_BASE = "http://localhost:3000";
+const PROD_BASE = "https://app.rentbamboo.com";
+
+interface ApiResult<T> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  reason?: string;
+}
 
 export function Popup() {
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
+  const [rbBase, setRbBase] = useState<string>(PROD_BASE);
 
   const load = async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await fetch("https://app.rentbamboo.com/api/marketplace/extension/todo", {
-        credentials: "include",
-      });
-      if (!res.ok) {
-        setError(`Could not load your queue (${res.status}). Are you signed into RentBamboo?`);
-        return;
-      }
-      const body = (await res.json()) as { data?: TodoGroup[] };
-      setGroups(body.data ?? []);
-    } catch (e) {
-      setError(`Network error: ${(e as Error).message}`);
-    } finally {
-      setLoading(false);
+    const res = (await chrome.runtime.sendMessage({ type: "rb-todo" })) as ApiResult<{
+      groups: TodoGroup[];
+    }>;
+    if (!res || !res.ok) {
+      setError(
+        res?.reason
+          ? `${res.reason} (${res.status})`
+          : "Could not load your queue. Are you signed into RentBamboo?",
+      );
+    } else {
+      setGroups(res.data?.groups ?? []);
     }
+    setLoading(false);
   };
 
   useEffect(() => {
-    load();
+    const init = async () => {
+      const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
+      setRbBase(base || PROD_BASE);
+      await load();
+    };
+    init();
   }, []);
+
+  const toggleLocal = async (on: boolean) => {
+    const base = on ? LOCAL_BASE : PROD_BASE;
+    await chrome.runtime.sendMessage({ type: "set-rb-base", base });
+    setRbBase(base);
+    await load();
+  };
 
   const post = async (row: TodoRow) => {
     setStatus(`Opening ${row.title}…`);
-    const fbUserId = await chrome.runtime.sendMessage({ type: "get-fb-user-id" }).catch(() => null);
+    const fbUserId = (await chrome.runtime
+      .sendMessage({ type: "get-fb-user-id" })
+      .catch(() => null)) as string | null;
     if (!fbUserId) {
       setError("You don't appear to be signed into Facebook. Sign in, then retry.");
       return;
@@ -69,10 +93,12 @@ export function Popup() {
       fbItemId: row.fbItemId,
       fbListingUrl: row.fbListingUrl,
     };
-    // Open the composer tab, then start the job on it.
     const tab = await chrome.tabs.create({ url: FB_COMPOSER, active: true });
-    const res = (await chrome.runtime.sendMessage({ type: "start-job", job, tabId: tab.id })) as
-      | { ok: boolean; reason?: string };
+    const res = (await chrome.runtime.sendMessage({
+      type: "start-job",
+      job,
+      tabId: tab.id,
+    })) as { ok: boolean; reason?: string } | undefined;
     if (res && !res.ok) {
       setError(`Could not start the job: ${res.reason ?? "unknown"}`);
       if (tab.id != null) await chrome.tabs.remove(tab.id);
@@ -82,51 +108,81 @@ export function Popup() {
   };
 
   return (
-    <div style={{ width: 340, fontFamily: "-apple-system, Segoe UI, sans-serif", padding: 12 }}>
+    <div style={{ width: 360, fontFamily: "-apple-system, Segoe UI, sans-serif", padding: 12 }}>
       <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>RentBamboo — Marketplace</h2>
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 12,
+          marginBottom: 10,
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={rbBase === LOCAL_BASE}
+          onChange={(e) => toggleLocal(e.target.checked)}
+        />
+        Dev: use local RentBamboo (localhost:3000)
+      </label>
       {loading && <p>Loading…</p>}
-      {error && <p style={{ color: "#b00" }}>{error}</p>}
+      {error && <p style={{ color: "#b00", fontSize: 12 }}>{error}</p>}
       {!loading && !error && groups.length === 0 && (
-        <p>Nothing due right now. Check back when a listing is queued.</p>
+        <p style={{ fontSize: 13 }}>Nothing due right now. Check back when a listing is queued.</p>
       )}
       {groups.map((g) => (
-        <div key={g.teamName} style={{ marginBottom: 12 }}>
+        <div key={g.teamId} style={{ marginBottom: 12 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>
-            {g.teamName} · {g.accountName}
+            {g.teamName} · {g.accountName || "no Facebook account"}
           </div>
           <div style={{ fontSize: 11, color: "#666", marginBottom: 4 }}>
             {g.postedToday}/{g.maxPerDay} posted today
           </div>
-          {g.rows.map((row) => (
-            <div
-              key={row.listingId}
-              style={{
-                border: "1px solid #ddd",
-                borderRadius: 8,
-                padding: 8,
-                marginBottom: 6,
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 500 }}>{row.title}</div>
-              <div style={{ fontSize: 12, color: "#555" }}>
-                ${row.price} · {row.action}
-              </div>
-              <button
-                onClick={() => post(row)}
+          {g.capNote && (
+            <div style={{ fontSize: 11, color: "#b26a00", marginBottom: 4 }}>{g.capNote}</div>
+          )}
+          {g.rows.map((row) => {
+            const supported = row.action === "create";
+            return (
+              <div
+                key={row.listingId}
                 style={{
-                  marginTop: 6,
-                  background: "#1877f2",
-                  color: "#fff",
-                  border: 0,
-                  borderRadius: 6,
-                  padding: "6px 12px",
-                  cursor: "pointer",
+                  border: "1px solid #ddd",
+                  borderRadius: 8,
+                  padding: 8,
+                  marginBottom: 6,
                 }}
               >
-                Post
-              </button>
-            </div>
-          ))}
+                <div style={{ fontSize: 13, fontWeight: 500 }}>{row.title}</div>
+                <div style={{ fontSize: 12, color: "#555" }}>
+                  ${row.price} · {row.action}
+                </div>
+                {supported ? (
+                  <button
+                    onClick={() => post(row)}
+                    style={{
+                      marginTop: 6,
+                      background: "#1877f2",
+                      color: "#fff",
+                      border: 0,
+                      borderRadius: 6,
+                      padding: "6px 12px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Post
+                  </button>
+                ) : (
+                  <div style={{ fontSize: 11, color: "#888", marginTop: 4 }}>
+                    {row.action === "edit"
+                      ? "Edits coming soon — use the dashboard for now."
+                      : "Removals coming soon — use the dashboard for now."}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ))}
       {status && <p style={{ fontSize: 12, color: "#1877f2" }}>{status}</p>}

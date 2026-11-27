@@ -14,13 +14,16 @@ function post(msg: unknown) {
   window.postMessage(msg, "*");
 }
 
-// MAIN world -> us (report). Relays the fill report back to the SW.
+// MAIN world -> us (report + publish outcome). Relays to the SW.
 window.addEventListener("message", (ev) => {
   if (ev.source !== window) return;
   const msg = ev.data;
   if (msg && msg.type === "rb-fill-report") {
     const report = msg.report as FillReport;
     chrome.runtime.sendMessage({ type: "fill-report", report }).catch(() => {});
+  }
+  if (msg && msg.type === "rb-publish-outcome") {
+    chrome.runtime.sendMessage({ type: "publish-outcome", outcome: msg.outcome }).catch(() => {});
   }
 });
 

@@ -6,7 +6,7 @@
  */
 import type { FbPayload, FillReport } from "../../shared/types";
 import { injectPhotos, pickCombobox, clickSwitch, setText, selectAddress } from "./field-map";
-import { detectOutcome } from "./outcome";
+import { detectOutcome, extractItemId } from "./outcome";
 
 const VERSION = "0.1.0";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -148,13 +148,74 @@ export async function runFill(payload: FbPayload): Promise<FillReport> {
   return report;
 }
 
+/**
+ * After the member clicks Publish, FB lands on the seller dashboard or the
+ * item page. Watch for that, extract the item id, and post the outcome so
+ * the bridge → service worker → RB chain can mark the row live. Also catches
+ * FB's duplicate-refusal banner (post was blocked) and reports it as an
+ * error so RB's backoff handles it instead of the row hanging.
+ */
+function watchPublishOutcome(timeoutMs = 120_000) {
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const href = location.href;
+    const duplicateText = /this looks like a duplicate/i.test(document.body.innerText || "");
+
+    const direct = href.match(/\/marketplace\/item\/(\d+)/);
+    if (direct && !duplicateText) {
+      clearInterval(timer);
+      window.postMessage(
+        {
+          type: "rb-publish-outcome",
+          outcome: { outcome: "published", fbItemId: direct[1], fbListingUrl: href },
+        },
+        "*",
+      );
+      return;
+    }
+    if (href.includes("/marketplace/you/selling") || duplicateText) {
+      const item = !duplicateText ? extractItemId() : null;
+      clearInterval(timer);
+      if (duplicateText) {
+        window.postMessage(
+          {
+            type: "rb-publish-outcome",
+            outcome: { outcome: "error", message: "Facebook blocked the post as a duplicate" },
+          },
+          "*",
+        );
+      } else if (item) {
+        window.postMessage(
+          {
+            type: "rb-publish-outcome",
+            outcome: {
+              outcome: "published",
+              fbItemId: item.fbItemId,
+              fbListingUrl: item.fbListingUrl,
+            },
+          },
+          "*",
+        );
+      }
+      return;
+    }
+    if (Date.now() - startedAt > timeoutMs) {
+      clearInterval(timer);
+    }
+  }, 2000);
+}
+
 // Bridge entry: the isolated-world bridge sends a job here.
 window.addEventListener("message", (ev) => {
   if (ev.source !== window) return;
   const msg = ev.data;
   if (!msg || msg.type !== "rb-fill-job") return;
   runFill(msg.payload)
-    .then((report) => window.postMessage({ type: "rb-fill-report", report }, "*"))
+    .then((report) => {
+      window.postMessage({ type: "rb-fill-report", report }, "*");
+      // Start watching for the member's Publish click (assisted publish).
+      if (!report.addressUnresolved) watchPublishOutcome();
+    })
     .catch((e) =>
       window.postMessage(
         {
