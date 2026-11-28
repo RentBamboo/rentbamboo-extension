@@ -6,7 +6,7 @@
   "permissions": ["cookies", "storage", "tabs", "alarms"],
   "host_permissions": [
     "https://app.rentbamboo.com/*",
-    "http://localhost:3000/*",
+    "http://localhost/*",
     "https://www.facebook.com/*",
     "https://facebook.com/*",
     "https://web.facebook.com/*",
@@ -25,7 +25,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://localhost:3000/*", "https://app.rentbamboo.com/*"],
+      "matches": ["http://localhost/*", "https://app.rentbamboo.com/*"],
       "js": ["rb-bridge.js"],
       "run_at": "document_idle"
     },
