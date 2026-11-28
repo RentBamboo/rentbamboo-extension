@@ -51,11 +51,12 @@ async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
           lastError = res.error;
           continue;
         }
-        const body = res.body as { message?: string } | null;
+        const body = res.body as { message?: string; data?: unknown } | null;
         if (!res.ok) {
           return { ok: false, status: res.status, data: null, reason: body?.message };
         }
-        return { ok: true, status: res.status, data: body as T };
+        // Unwrap the RB envelope: routes answer { message, status, data }.
+        return { ok: true, status: res.status, data: (body?.data ?? body) as T };
       } catch (e) {
         lastError = `tab ${tab.id} (${tab.url}): ${(e as Error).message}`;
       }
