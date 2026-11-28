@@ -29,37 +29,49 @@ async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
     // Same-origin proxy: the fetch runs inside an open RentBamboo tab so the
     // member's Clerk session cookie always flows (extension-origin fetches
     // can be blocked by SameSite). No RB tab open → tell the popup.
-    const tab = await findRbTab(base);
-    if (!tab) {
+    const tabs = await findRbTabs(base);
+    if (!tabs.length) {
       return { ok: false, status: 0, data: null, reason: "no-rb-tab" };
     }
-    const res = (await chrome.tabs.sendMessage(tab.id!, {
-      type: "rb-fetch",
-      url,
-      init: init ? { method: init.method, body: init.body } : undefined,
-    })) as
-      | { ok: boolean; status: number; body: unknown; error?: string }
-      | undefined;
-    if (!res || res.error) {
-      return { ok: false, status: res?.status ?? 0, data: null, reason: res?.error ?? "bridge unreachable" };
+    let lastError = "no bridge listener in any RB tab";
+    for (const tab of tabs) {
+      try {
+        const res = (await chrome.tabs.sendMessage(tab.id!, {
+          type: "rb-fetch",
+          url,
+          init: init ? { method: init.method, body: init.body } : undefined,
+        })) as
+          | { ok: boolean; status: number; body: unknown; error?: string }
+          | undefined;
+        if (!res) {
+          lastError = `tab ${tab.id} (${tab.url}) answered but bridge missing`;
+          continue;
+        }
+        if (res.error) {
+          lastError = res.error;
+          continue;
+        }
+        const body = res.body as { message?: string } | null;
+        if (!res.ok) {
+          return { ok: false, status: res.status, data: null, reason: body?.message };
+        }
+        return { ok: true, status: res.status, data: body as T };
+      } catch (e) {
+        lastError = `tab ${tab.id} (${tab.url}): ${(e as Error).message}`;
+      }
     }
-    const body = res.body as { message?: string } | null;
-    if (!res.ok) {
-      return { ok: false, status: res.status, data: null, reason: body?.message };
-    }
-    return { ok: true, status: res.status, data: body as T };
+    return { ok: false, status: 0, data: null, reason: lastError };
   } catch (e) {
     return { ok: false, status: 0, data: null, reason: `network: ${(e as Error).message}` };
   }
 }
 
-/** Find an open tab on the given RB origin (no match-pattern port quirks). */
-async function findRbTab(base: string): Promise<chrome.tabs.Tab | null> {
+/** Find open tabs on the given RB origin (no match-pattern port quirks). */
+async function findRbTabs(base: string): Promise<chrome.tabs.Tab[]> {
   const tabs = await chrome.tabs.query({});
-  const tab = tabs.find(
-    (t) => t.id != null && (t.url ?? "").startsWith(base),
-  );
-  return tab ?? null;
+  return tabs
+    .filter((t) => t.id != null && (t.url ?? "").startsWith(base))
+    .sort((a, b) => Number(b.active) - Number(a.active));
 }
 
 export async function getState() {
@@ -151,9 +163,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (m?.type === "open-rb") {
     getRbBase()
       .then(async (base) => {
-        const existing = await findRbTab(base);
-        if (existing) {
-          await chrome.tabs.update(existing.id!, { active: true });
+        const existing = await findRbTabs(base);
+        if (existing.length) {
+          await chrome.tabs.update(existing[0].id!, { active: true });
         } else {
           await chrome.tabs.create({ url: base, active: true });
         }
