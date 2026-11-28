@@ -240,11 +240,23 @@ async function handleStartJob(job: FbJob, tabId?: number): Promise<{ ok: boolean
     return { ok: false, reason: claimRes.reason ?? `claim failed (${claimRes.status})` };
   }
   await setActive({ listingId: job.listingId, tabId, claimedAt: Date.now() });
-  // Wait for the composer tab to finish loading so its content script is
-  // injected, then hand the job to the MAIN-world driver.
+  // Wait for the composer tab to finish loading so its content scripts are
+  // injected, then hand the job to the bridge (with retries — content-script
+  // injection can lag the load event).
   await waitForTabLoad(tabId);
-  await chrome.tabs.sendMessage(tabId, { type: "start-job", job }).catch(() => {});
-  return { ok: true };
+  let delivered = false;
+  for (let attempt = 0; attempt < 3 && !delivered; attempt++) {
+    try {
+      const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
+        | { ok?: boolean; delivered?: boolean }
+        | undefined;
+      delivered = res?.ok === true && res?.delivered === true;
+    } catch {
+      delivered = false;
+    }
+    if (!delivered) await new Promise((r) => setTimeout(r, 800));
+  }
+  return { ok: true, delivered };
 }
 
 function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {

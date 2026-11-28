@@ -11,6 +11,8 @@ import { detectOutcome, extractItemId } from "./outcome";
 const VERSION = "0.1.0";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const post = (msg: unknown) => window.postMessage(msg, "*");
+const status = (state: string, text: string) => post({ type: "rb-status", state, text });
 
 function makeReport(): FillReport {
   return {
@@ -27,12 +29,16 @@ async function fillCreate(payload: FbPayload, report: FillReport) {
   const steps = report.steps;
   const err = (m: string) => report.errors.push(m);
 
+  status("filling", "Uploading photos…");
+
   // 1. Photos
   try {
     await injectPhotos(payload.photos, steps);
   } catch (e) {
     err(`photos: ${errMsg(e)}`);
   }
+
+  status("filling", "Filling listing details…");
 
   // 2. Rent + rental type
   try {
@@ -53,6 +59,7 @@ async function fillCreate(payload: FbPayload, report: FillReport) {
   setText(/price/i, String(payload.price), "price", steps);
 
   // 4. Address (fail-safe)
+  status("filling", "Resolving the address…");
   try {
     const addr = await selectAddress(payload.address, steps);
     if (addr.unresolved) {
@@ -131,6 +138,7 @@ async function clickNextAndDetect(report: FillReport) {
   if (report.addressUnresolved) {
     steps.push("FAIL-SAFE: address unresolved, not clicking Next");
     report.step2 = { url: location.href, publishFound: false, skipped: "address_unresolved" };
+    status("blocked", "The address wasn't resolved — enter it manually, then click Next and Publish.");
     return;
   }
   if (btn && btn.getAttribute("aria-disabled") !== "true") {
@@ -139,6 +147,11 @@ async function clickNextAndDetect(report: FillReport) {
   }
   report.step2 = detectOutcome();
   steps.push(`step2: ${JSON.stringify(report.step2)}`);
+  if (report.step2.publishFound) {
+    status("ready", "Ready — review everything, then click Publish.");
+  } else {
+    status("error", "The Publish step didn't open. Check the composer and click Next manually if needed.");
+  }
 }
 
 export async function runFill(payload: FbPayload): Promise<FillReport> {
@@ -205,24 +218,32 @@ function watchPublishOutcome(timeoutMs = 120_000) {
   }, 2000);
 }
 
-// Bridge entry: the isolated-world bridge sends a job here.
+// Bridge entry: the isolated-world bridge sends a job here. The driver
+// announces itself so the bridge never loses a job to a startup race.
 window.addEventListener("message", (ev) => {
   if (ev.source !== window) return;
   const msg = ev.data;
-  if (!msg || msg.type !== "rb-fill-job") return;
+  if (!msg) return;
+  if (msg.type === "rb-driver-ping") {
+    post({ type: "rb-driver-ready" });
+    return;
+  }
+  if (msg.type !== "rb-fill-job") return;
   runFill(msg.payload)
     .then((report) => {
-      window.postMessage({ type: "rb-fill-report", report }, "*");
+      post({ type: "rb-fill-report", report });
       // Start watching for the member's Publish click (assisted publish).
       if (!report.addressUnresolved) watchPublishOutcome();
     })
-    .catch((e) =>
-      window.postMessage(
-        {
-          type: "rb-fill-report",
-          report: { ...makeReport(), errors: [`fill crashed: ${errMsg(e)}`] },
-        },
-        "*",
-      ),
-    );
+    .catch((e) => {
+      status("error", `Fill crashed: ${errMsg(e)}`);
+      post({
+        type: "rb-fill-report",
+        report: { ...makeReport(), errors: [`fill crashed: ${errMsg(e)}`] },
+      });
+    });
 });
+
+// Announce ourselves once the page settles (the bridge holds any job that
+// arrived first and delivers it on this signal).
+post({ type: "rb-driver-ready" });

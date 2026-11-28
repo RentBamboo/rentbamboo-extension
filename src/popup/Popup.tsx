@@ -132,7 +132,9 @@ export function Popup() {
       setError(`Could not start the job: ${res.reason ?? "unknown"}`);
       if (tab.id != null) await chrome.tabs.remove(tab.id);
     } else {
-      setStatus(`Ready — fill "${row.title}" on the tab, review, then click Publish.`);
+      setStatus(
+        `Fill "${row.title}" is starting on the new tab — watch the RentBamboo popover in the composer's top-right corner.`,
+      );
     }
   };
 
