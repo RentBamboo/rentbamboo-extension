@@ -155,6 +155,27 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     return true;
   }
 
+  if (m?.type === "ping-bridge") {
+    getRbBase()
+      .then(async (base) => {
+        const tabs = await findRbTabs(base);
+        const results: { tabId: number; url: string; bridge: boolean }[] = [];
+        for (const t of tabs) {
+          try {
+            const res = (await chrome.tabs.sendMessage(t.id!, { type: "ping" })) as
+              | { ok?: boolean }
+              | undefined;
+            results.push({ tabId: t.id!, url: t.url ?? "", bridge: res?.ok === true });
+          } catch {
+            results.push({ tabId: t.id!, url: t.url ?? "", bridge: false });
+          }
+        }
+        sendResponse({ ok: true, base, tabs: results });
+      })
+      .catch((e) => sendResponse({ ok: false, reason: String(e) }));
+    return true;
+  }
+
   if (m?.type === "get-rb-base") {
     getRbBase().then((base) => sendResponse(base));
     return true;

@@ -40,6 +40,25 @@ export function Popup() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [rbBase, setRbBase] = useState<string>(PROD_BASE);
+  const [bridgeInfo, setBridgeInfo] = useState<string>("");
+
+  const checkBridge = async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
+      ok: boolean;
+      base?: string;
+      tabs?: { tabId: number; url: string; bridge: boolean }[];
+    };
+    if (!res || !res.ok) {
+      setBridgeInfo("Bridge check failed");
+      return;
+    }
+    const ready = res.tabs?.filter((t) => t.bridge) ?? [];
+    setBridgeInfo(
+      ready.length
+        ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
+        : "Bridge: NOT loaded — hard-reload your RentBamboo tab",
+    );
+  };
 
   const load = async () => {
     setLoading(true);
@@ -72,6 +91,7 @@ export function Popup() {
     const init = async () => {
       const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
       setRbBase(base || PROD_BASE);
+      await checkBridge();
       await load();
     };
     init();
@@ -119,6 +139,9 @@ export function Popup() {
   return (
     <div style={{ width: 360, fontFamily: "-apple-system, Segoe UI, sans-serif", padding: 12 }}>
       <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>RentBamboo — Marketplace</h2>
+      <div style={{ fontSize: 11, color: bridgeInfo.startsWith("Bridge: OK") ? "#1877f2" : "#b00", marginBottom: 8 }}>
+        {bridgeInfo}
+      </div>
       <label
         style={{
           display: "flex",

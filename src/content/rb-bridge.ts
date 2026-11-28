@@ -7,6 +7,10 @@
  */
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   const m = msg as { type?: string; url?: string; init?: RequestInit } | null;
+  if (m?.type === "ping") {
+    sendResponse({ ok: true, type: "rb-bridge" });
+    return false;
+  }
   if (m?.type === "rb-fetch" && m.url) {
     fetch(m.url, {
       credentials: "same-origin",
