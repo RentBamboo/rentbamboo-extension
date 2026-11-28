@@ -229,7 +229,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   return undefined;
 });
 
-async function handleStartJob(job: FbJob, tabId?: number): Promise<{ ok: boolean; reason?: string }> {
+async function handleStartJob(
+  job: FbJob,
+  tabId?: number,
+): Promise<{ ok: boolean; reason?: string; delivered?: boolean }> {
   if (!tabId) return { ok: false, reason: "no tab" };
   const fbUserId = await getFbUserId();
   if (!fbUserId) {
