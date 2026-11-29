@@ -59,6 +59,13 @@ export function Popup() {
     );
   };
 
+  const [fbInfo, setFbInfo] = useState<string>("");
+
+  const checkFb = async () => {
+    const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
+    setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
+  };
+
   const load = async () => {
     setLoading(true);
     setError(null);
@@ -91,6 +98,7 @@ export function Popup() {
       const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
       setRbBase(base || PROD_BASE);
       await checkBridge();
+      await checkFb();
       await load();
     };
     init();
@@ -135,9 +143,10 @@ export function Popup() {
   return (
     <div style={{ width: 360, fontFamily: "-apple-system, Segoe UI, sans-serif", padding: 12 }}>
       <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>RentBamboo — Marketplace</h2>
-      <div style={{ fontSize: 11, color: bridgeInfo.startsWith("Bridge: OK") ? "#1877f2" : "#b00", marginBottom: 8 }}>
+      <div style={{ fontSize: 11, color: bridgeInfo.startsWith("Bridge: OK") ? "#1877f2" : "#b00", marginBottom: 4 }}>
         {bridgeInfo}
       </div>
+      <div style={{ fontSize: 11, color: "#555", marginBottom: 8 }}>{fbInfo}</div>
       <label
         style={{
           display: "flex",
@@ -168,6 +177,7 @@ export function Popup() {
         <div key={g.teamId} style={{ marginBottom: 12 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>
             {g.teamName} · {g.accountName || "no Facebook account"}
+            {g.fbUserId ? ` (FB ${g.fbUserId})` : ""}
           </div>
           <div style={{ fontSize: 11, color: "#666", marginBottom: 4 }}>
             {g.postedToday}/{g.maxPerDay} posted today
