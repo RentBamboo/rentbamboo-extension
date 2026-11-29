@@ -243,6 +243,10 @@ async function handleStartJob(
     return { ok: false, reason: claimRes.reason ?? `claim failed (${claimRes.status})` };
   }
   await setActive({ listingId: job.listingId, tabId, claimedAt: Date.now() });
+  // Download the listing's photos up front: the MAIN-world driver injects
+  // data URLs into FB's file input.
+  const photos = await photosToDataUrls(job.payload.photos ?? []);
+  const fillJob: FbJob = { ...job, payload: { ...job.payload, photos } };
   // Wait for the composer tab to finish loading so its content scripts are
   // injected, then hand the job to the bridge (with retries — content-script
   // injection can lag the load event).
@@ -254,7 +258,7 @@ async function handleStartJob(
     try {
       const tab = await chrome.tabs.get(tabId);
       tabUrl = tab.url ?? "";
-      const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
+      const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job: fillJob })) as
         | { ok?: boolean; delivered?: boolean }
         | undefined;
       delivered = res?.ok === true && res?.delivered === true;
@@ -284,6 +288,30 @@ function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {
     chrome.tabs.onRemoved.addListener(onRemoved);
     setTimeout(done, timeoutMs);
   });
+}
+
+/**
+ * Download the payload's photo URLs and return them as data URLs, which is
+ * what the MAIN-world driver injects into FB's file input. A photo that
+ * can't be fetched is skipped (never blocks the fill).
+ */
+async function photosToDataUrls(urls: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const u of urls) {
+    try {
+      const res = await fetch(u);
+      if (!res.ok) continue;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)));
+      }
+      out.push("data:image/jpeg;base64," + btoa(bin));
+    } catch {
+      // skip this photo
+    }
+  }
+  return out;
 }
 
 async function handleFillReport(tabId: number, fillReport: FillReport) {
