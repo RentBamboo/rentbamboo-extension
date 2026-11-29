@@ -127,13 +127,15 @@ export function Popup() {
       type: "start-job",
       job,
       tabId: tab.id,
-    })) as { ok: boolean; reason?: string } | undefined;
+    })) as { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string } | undefined;
     if (res && !res.ok) {
       setError(`Could not start the job: ${res.reason ?? "unknown"}`);
       if (tab.id != null) await chrome.tabs.remove(tab.id);
     } else {
       setStatus(
-        `Fill "${row.title}" is starting on the new tab — watch the RentBamboo popover in the composer's top-right corner.`,
+        res?.delivered
+          ? `Fill is running on the new tab — watch the RentBamboo popover in the composer's top-right corner.`
+          : `Tab opened but the fill handoff failed (${res?.lastError || "no bridge"}). Tab landed on: ${res?.tabUrl || "?"} — reload the composer tab and try again.`,
       );
     }
   };

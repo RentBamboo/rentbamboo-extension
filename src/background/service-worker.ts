@@ -232,7 +232,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 async function handleStartJob(
   job: FbJob,
   tabId?: number,
-): Promise<{ ok: boolean; reason?: string; delivered?: boolean }> {
+): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
   if (!tabId) return { ok: false, reason: "no tab" };
   const fbUserId = await getFbUserId();
   if (!fbUserId) {
@@ -248,18 +248,23 @@ async function handleStartJob(
   // injection can lag the load event).
   await waitForTabLoad(tabId);
   let delivered = false;
+  let tabUrl = "";
+  let lastError = "";
   for (let attempt = 0; attempt < 3 && !delivered; attempt++) {
     try {
+      const tab = await chrome.tabs.get(tabId);
+      tabUrl = tab.url ?? "";
       const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
         | { ok?: boolean; delivered?: boolean }
         | undefined;
       delivered = res?.ok === true && res?.delivered === true;
-    } catch {
+    } catch (e) {
+      lastError = (e as Error).message;
       delivered = false;
     }
     if (!delivered) await new Promise((r) => setTimeout(r, 800));
   }
-  return { ok: true, delivered };
+  return { ok: true, delivered, tabUrl, lastError };
 }
 
 function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {
