@@ -151,7 +151,20 @@ export function Popup() {
       </p>
       <p className="rb-sub">your listings, ready to post</p>
 
-      {loading && <p className="rb-empty">Loading…</p>}
+      {loading && (
+        <div className="rb-fade-in" role="status" aria-label="Loading">
+          <div className="rb-skeleton">
+            <div className="sk-line w60" />
+            <div className="sk-line w80" />
+            <div className="sk-line w40" />
+          </div>
+          <div className="rb-skeleton">
+            <div className="sk-line w80" />
+            <div className="sk-line w60" />
+            <div className="sk-line w40" />
+          </div>
+        </div>
+      )}
 
       {!loading && error && (
         <>
@@ -201,51 +214,68 @@ export function Popup() {
           )}
 
           {activeGroup.rows.length === 0 && (
-            <p className="rb-empty">Nothing due for this team right now.</p>
+            <div className="rb-empty-state">
+              <span className="rb-empty-icon">🏡</span>
+              <p className="rb-empty-title">All caught up</p>
+              <p className="rb-empty-copy">
+                Nothing is due for {activeGroup.teamName} right now. New listings appear here when
+                they're ready to post.
+              </p>
+            </div>
           )}
 
-          {activeGroup.rows.map((row) => (
-            <div className="rb-row rb-row-card" key={row.listingId}>
-              <span className="rb-thumb">
-                {row.payload?.photos?.[0] ? (
-                  <img src={row.payload.photos[0]} alt="" />
-                ) : (
-                  <span className="rb-thumb-empty">🏠</span>
-                )}
-              </span>
-              <span className="rb-row-body">
-                {row.action === "create" ? (
-                  <>
-                    <span className="rb-tag">Due</span>
-                    <div className="t">{row.title}</div>
-                    <div className="m">
-                      ${row.price} · {row.action}
-                    </div>
-                    <button className="rb-btn" onClick={() => post(row)}>
-                      Post to Marketplace
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="t">{row.title}</div>
-                    <div className="m">
-                      ${row.price} · {row.action}
-                    </div>
-                    <div className="note">
-                      {row.action === "edit"
-                        ? "Edits are on their way — use the dashboard for now."
-                        : "Removals are on their way — use the dashboard for now."}
-                    </div>
-                  </>
-                )}
-              </span>
+          {activeGroup.rows.length > 0 && (
+            <div className="rb-fade-in">
+              {activeGroup.rows.map((row) => (
+                <div className="rb-row rb-row-card" key={row.listingId}>
+                  <span className="rb-thumb">
+                    {row.payload?.photos?.[0] ? (
+                      <img src={row.payload.photos[0]} alt="" />
+                    ) : (
+                      <span className="rb-thumb-empty">🏠</span>
+                    )}
+                  </span>
+                  <span className="rb-row-body">
+                    {row.action === "create" ? (
+                      <>
+                        <span className="rb-tag">Due</span>
+                        <div className="t">{row.title}</div>
+                        <div className="m">
+                          ${row.price} · {row.action}
+                        </div>
+                        <button className="rb-btn" onClick={() => post(row)}>
+                          Post to Marketplace
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="t">{row.title}</div>
+                        <div className="m">
+                          ${row.price} · {row.action}
+                        </div>
+                        <div className="note">
+                          {row.action === "edit"
+                            ? "Edits are on their way — use the dashboard for now."
+                            : "Removals are on their way — use the dashboard for now."}
+                        </div>
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </>
       )}
 
       {!loading && !error && !activeGroup && (
-        <p className="rb-empty">Nothing due right now — check back when a listing is queued.</p>
+        <div className="rb-empty-state">
+          <span className="rb-empty-icon">🏡</span>
+          <p className="rb-empty-title">All caught up</p>
+          <p className="rb-empty-copy">
+            Nothing is due right now — check back when a listing is queued.
+          </p>
+        </div>
       )}
 
       {status && !error && <p className="rb-status">{status}</p>}

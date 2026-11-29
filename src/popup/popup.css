@@ -21,7 +21,8 @@
   background: var(--rb-surface);
   color: var(--rb-ink);
   padding: 16px;
-  min-width: 340px;
+  min-width: 360px;
+  min-height: 480px;
   max-height: 560px;
   overflow-y: auto;
   scrollbar-width: none; /* Firefox */
@@ -30,6 +31,10 @@
 }
 .rb-pop::-webkit-scrollbar {
   display: none; /* Chrome — hide the right-side scrollbar */
+}
+html, body {
+  min-width: 360px;
+  min-height: 480px;
 }
 
 .rb-title {
@@ -226,6 +231,36 @@
   line-height: 1.5;
 }
 
+/* Empty state — warm, first-time, gently settled. */
+.rb-empty-state {
+  text-align: center;
+  padding: 34px 16px;
+}
+.rb-empty-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--rb-sage-wash);
+  border: 1px solid var(--rb-hairline);
+  font-size: 26px;
+  margin-bottom: 12px;
+}
+.rb-empty-title {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 0 0 6px;
+  color: var(--rb-ink);
+}
+.rb-empty-copy {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--rb-muted);
+  line-height: 1.5;
+  margin: 0;
+}
+
 .rb-refresh {
   background: none;
   border: 0;
@@ -277,4 +312,51 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rb-btn { transition: none; }
+}
+
+/* ── Motion (restrained; only where it passes the animation gate) ── */
+:root {
+  --rb-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+/* Loading → loaded content: fade+rise so the swap isn't jarring. */
+.rb-fade-in {
+  animation: rb-fade-in 240ms var(--rb-ease-out);
+}
+@keyframes rb-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+/* Status feedback: soft fade-in. */
+.rb-status { animation: rb-fade-in 200ms var(--rb-ease-out); }
+/* Empty state (first-time): a gentle settle. */
+.rb-empty-state {
+  animation: rb-fade-in 260ms var(--rb-ease-out);
+}
+/* Loading skeleton shimmer — a loading indicator is always animated. */
+.rb-skeleton {
+  background: var(--rb-card);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 10px;
+}
+.rb-skeleton .sk-line {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--rb-track) 25%, #f2f1e9 50%, var(--rb-track) 75%);
+  background-size: 200% 100%;
+  animation: rb-shimmer 1.3s ease-in-out infinite;
+  margin-bottom: 8px;
+}
+.rb-skeleton .sk-line.w60 { width: 60%; }
+.rb-skeleton .sk-line.w40 { width: 40%; }
+.rb-skeleton .sk-line.w80 { width: 80%; }
+@keyframes rb-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rb-fade-in, .rb-empty-state { animation: none; }
+  .rb-status { animation: none; }
+  .rb-skeleton .sk-line { animation: none; }
 }
