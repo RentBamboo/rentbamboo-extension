@@ -115,6 +115,8 @@ export async function getFbUserId(): Promise<string | null> {
 
 /* ── Per-tab job session ───────────────────────────────────────── */
 
+const FB_COMPOSER_URL = "https://www.facebook.com/marketplace/create/rental";
+
 interface ActiveJob {
   listingId: string;
   tabId: number;
@@ -139,6 +141,13 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     tabId?: number;
     base?: string;
     outcome?: Record<string, unknown>;
+    row?: {
+      listingId: string;
+      action: "create" | "edit" | "remove";
+      payload: FbJob["payload"];
+      fbItemId?: string | null;
+      fbListingUrl?: string | null;
+    };
   } | null;
 
   if (m?.type === "get-fb-user-id") {
@@ -204,6 +213,11 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     return true;
   }
 
+  if (m?.type === "post-listing" && m.row) {
+    handlePostListing(m.row).then((r) => sendResponse(r));
+    return true;
+  }
+
   if (m?.type === "start-job" && m.job) {
     handleStartJob(m.job, m.tabId).then((r) => sendResponse(r));
     return true;
@@ -247,47 +261,108 @@ async function handleStartJob(
   // data URLs into FB's file input.
   const photos = await photosToDataUrls(job.payload.photos ?? []);
   const fillJob: FbJob = { ...job, payload: { ...job.payload, photos } };
-  // Wait for the composer tab to finish loading so its content scripts are
-  // injected, then hand the job to the bridge (with retries — content-script
-  // injection can lag the load event).
-  await waitForTabLoad(tabId);
-  let delivered = false;
-  let tabUrl = "";
-  let lastError = "";
-  for (let attempt = 0; attempt < 3 && !delivered; attempt++) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      tabUrl = tab.url ?? "";
-      const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job: fillJob })) as
-        | { ok?: boolean; delivered?: boolean }
-        | undefined;
-      delivered = res?.ok === true && res?.delivered === true;
-    } catch (e) {
-      lastError = (e as Error).message;
-      delivered = false;
-    }
-    if (!delivered) await new Promise((r) => setTimeout(r, 800));
+  const wait = await waitForBridge(tabId);
+  if (!wait.ok) {
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
   }
-  return { ok: true, delivered, tabUrl, lastError };
+  try {
+    const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job: fillJob })) as
+      | { ok?: boolean; delivered?: boolean }
+      | undefined;
+    return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
+  } catch (e) {
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
+  }
 }
 
-function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      chrome.tabs.onRemoved.removeListener(onRemoved);
-      resolve();
-    };
-    const onUpdated = (id: number, info: { status?: string }) => {
-      if (id === tabId && info.status === "complete") done();
-    };
-    const onRemoved = (id: number) => {
-      if (id === tabId) done();
-    };
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.onRemoved.addListener(onRemoved);
-    setTimeout(done, timeoutMs);
-  });
+/** The popup's single-click path: claim → take over an FB tab → fill. */
+async function handlePostListing(row: {
+  listingId: string;
+  action: "create" | "edit" | "remove";
+  payload: FbJob["payload"];
+  fbItemId?: string | null;
+  fbListingUrl?: string | null;
+}): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
+  const fbUserId = await getFbUserId();
+  if (!fbUserId) {
+    return { ok: false, reason: "not signed into Facebook" };
+  }
+  const claimRes = await claim(row.listingId, fbUserId);
+  if (!claimRes.ok) {
+    return { ok: false, reason: claimRes.reason ?? `claim failed (${claimRes.status})` };
+  }
+
+  const tabId = await findOrCreateFbTab();
+  await setActive({ listingId: row.listingId, tabId, claimedAt: Date.now() });
+
+  const photos = await photosToDataUrls(row.payload.photos ?? []);
+  const job: FbJob = {
+    listingId: row.listingId,
+    teamId: "",
+    accountId: "",
+    action: row.action,
+    payload: { ...row.payload, photos },
+    fbItemId: row.fbItemId,
+    fbListingUrl: row.fbListingUrl,
+  };
+
+  const wait = await waitForBridge(tabId);
+  if (!wait.ok) {
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
+  }
+  try {
+    const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
+      | { ok?: boolean; delivered?: boolean }
+      | undefined;
+    return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
+  } catch (e) {
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
+  }
+}
+
+/** Prefer an existing composer tab, else any FB tab, else create one. */
+async function findOrCreateFbTab(): Promise<number> {
+  const tabs = await chrome.tabs.query({});
+  const composer = tabs.find(
+    (t) => t.id != null && (t.url ?? "").includes("/marketplace/create"),
+  );
+  if (composer) {
+    await chrome.tabs.update(composer.id!, { url: FB_COMPOSER_URL, active: true });
+    return composer.id!;
+  }
+  const fbTab = tabs.find(
+    (t) => t.id != null && (t.url ?? "").includes("facebook.com"),
+  );
+  if (fbTab) {
+    await chrome.tabs.update(fbTab.id!, { url: FB_COMPOSER_URL, active: true });
+    return fbTab.id!;
+  }
+  const tab = await chrome.tabs.create({ url: FB_COMPOSER_URL, active: true });
+  return tab.id!;
+}
+
+/** Poll the tab until its bridge content script answers (no load-event races). */
+async function waitForBridge(
+  tabId: number,
+  timeoutMs = 25000,
+): Promise<{ ok: boolean; url: string; error: string }> {
+  const start = Date.now();
+  let url = "";
+  let lastError = "";
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      url = tab.url ?? "";
+      const res = (await chrome.tabs.sendMessage(tabId, { type: "ping" })) as
+        | { ok?: boolean }
+        | undefined;
+      if (res?.ok === true) return { ok: true, url, error: "" };
+    } catch (e) {
+      lastError = (e as Error).message;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return { ok: false, url, error: lastError };
 }
 
 /**

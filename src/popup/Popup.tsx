@@ -23,7 +23,6 @@ interface TodoGroup {
   rows: TodoRow[];
 }
 
-const FB_COMPOSER = "https://www.facebook.com/marketplace/create/rental";
 const LOCAL_BASE = "http://localhost:3000";
 const PROD_BASE = "https://app.rentbamboo.com";
 
@@ -105,37 +104,30 @@ export function Popup() {
   };
 
   const post = async (row: TodoRow) => {
-    setStatus(`Opening ${row.title}…`);
-    const fbUserId = (await chrome.runtime
-      .sendMessage({ type: "get-fb-user-id" })
-      .catch(() => null)) as string | null;
-    if (!fbUserId) {
-      setError("You don't appear to be signed into Facebook. Sign in, then retry.");
-      return;
-    }
-    const job: FbJob = {
-      listingId: row.listingId,
-      teamId: "",
-      accountId: "",
-      action: row.action,
-      payload: row.payload,
-      fbItemId: row.fbItemId,
-      fbListingUrl: row.fbListingUrl,
-    };
-    const tab = await chrome.tabs.create({ url: FB_COMPOSER, active: true });
+    setStatus(`Posting ${row.title}…`);
     const res = (await chrome.runtime.sendMessage({
-      type: "start-job",
-      job,
-      tabId: tab.id,
-    })) as { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string } | undefined;
-    if (res && !res.ok) {
-      setError(`Could not start the job: ${res.reason ?? "unknown"}`);
-      if (tab.id != null) await chrome.tabs.remove(tab.id);
-    } else {
+      type: "post-listing",
+      row: {
+        listingId: row.listingId,
+        action: row.action,
+        payload: row.payload,
+        fbItemId: row.fbItemId,
+        fbListingUrl: row.fbListingUrl,
+      },
+    })) as
+      | { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }
+      | undefined;
+    if (!res) {
+      setError("The extension didn't respond — reload it and retry.");
+    } else if (!res.ok) {
+      setError(`Could not post: ${res.reason ?? "unknown"}`);
+    } else if (res.delivered) {
       setStatus(
-        res?.delivered
-          ? `Fill is running on the new tab — watch the RentBamboo popover in the composer's top-right corner.`
-          : `Tab opened but the fill handoff failed (${res?.lastError || "no bridge"}). Tab landed on: ${res?.tabUrl || "?"} — reload the composer tab and try again.`,
+        "Fill is running — watch the RentBamboo popover in the composer's top-right corner.",
+      );
+    } else {
+      setError(
+        `Fill handoff failed (${res.lastError || "no bridge"}). Tab landed on: ${res.tabUrl || "?"} — reload the tab and retry.`,
       );
     }
   };
