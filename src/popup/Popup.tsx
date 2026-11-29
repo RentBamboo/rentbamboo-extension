@@ -50,15 +50,13 @@ export function Popup() {
       groups: TodoGroup[];
     }>;
     if (!res || !res.ok) {
-      if (res?.reason === "no-rb-tab") {
-        setError("Open a RentBamboo tab first (see the button below).");
-      } else {
-        setError(
-          res?.reason
-            ? `${res.reason} (${res.status})`
-            : "Could not load your queue. Are you signed into RentBamboo?",
-        );
-      }
+      setError(
+        res?.reason === "no-rb-tab"
+          ? "Open RentBamboo in a tab first, then refresh."
+          : res?.reason
+            ? `Couldn't load your queue (${res.status}). Try again.`
+            : "Couldn't load your queue. Are you signed into RentBamboo?",
+      );
     } else {
       setGroups(res.data?.groups ?? []);
     }
@@ -67,7 +65,7 @@ export function Popup() {
 
   const openRb = async () => {
     await chrome.runtime.sendMessage({ type: "open-rb" });
-    setStatus("Opening RentBamboo… sign in there if needed, then click Refresh.");
+    setStatus("Opening RentBamboo… sign in there if needed, then refresh.");
   };
 
   const checkBridge = async () => {
@@ -84,7 +82,7 @@ export function Popup() {
     setBridgeInfo(
       ready.length
         ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
-        : "Bridge: not loaded — hard-reload your RentBamboo tab",
+        : "Bridge: not loaded",
     );
   };
 
@@ -132,9 +130,7 @@ export function Popup() {
     } else if (res.delivered) {
       setStatus("The composer is being filled — review it there, then click Publish.");
     } else {
-      setError(
-        `Fill handoff failed (${res.lastError || "no bridge"}). Tab landed on: ${res.tabUrl || "?"} — reload the tab and retry.`,
-      );
+      setError("Couldn't connect to the Facebook composer — reload the tab and retry.");
     }
   };
 
@@ -145,27 +141,17 @@ export function Popup() {
       </p>
       <p className="rb-sub">your listings, ready to post</p>
 
-      <div className="rb-meta">
-        <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : "bad"}>{bridgeInfo}</span>
-        <span>{fbInfo}</span>
-      </div>
-
-      <label className="rb-dev">
-        <input
-          type="checkbox"
-          checked={rbBase === LOCAL_BASE}
-          onChange={(e) => toggleLocal(e.target.checked)}
-        />
-        Dev: use local RentBamboo
-      </label>
-
       {loading && <p className="rb-empty">Loading…</p>}
-      {error && <p className="rb-status rb-error">{error}</p>}
-      {error && error.includes("RentBamboo tab") && (
-        <button className="rb-btn" onClick={openRb} style={{ fontSize: 11.5 }}>
-          Open RentBamboo
-        </button>
+
+      {!loading && error && (
+        <>
+          <p className="rb-status rb-error">{error}</p>
+          <button className="rb-btn" onClick={openRb} style={{ fontSize: 11.5 }}>
+            Open RentBamboo
+          </button>
+        </>
       )}
+
       {!loading && !error && groups.length === 0 && (
         <p className="rb-empty">
           Nothing due right now — check back when a listing is queued.
@@ -178,10 +164,14 @@ export function Popup() {
             <span className="n">{g.teamName}</span>
             <span className="c">
               {g.accountName || "no Facebook account"} · {g.postedToday} of {g.maxPerDay} posted
-              today{g.fbUserId ? ` · ${g.fbUserId}` : ""}
+              today
             </span>
           </div>
-          {g.capNote && <div className="rb-row"><span className="note">{g.capNote}</span></div>}
+          {g.capNote && (
+            <div className="rb-row">
+              <span className="note">{g.capNote}</span>
+            </div>
+          )}
           {g.rows.map((row) => (
             <div className="rb-row" key={row.listingId}>
               {row.action === "create" ? (
@@ -214,9 +204,27 @@ export function Popup() {
       ))}
 
       {status && !error && <p className="rb-status">{status}</p>}
-      <button className="rb-refresh" onClick={load}>
-        Refresh
-      </button>
+
+      <details className="rb-dev-panel">
+        <summary>Developer</summary>
+        <div className="rb-dev">
+          <label className="rb-dev-toggle">
+            <input
+              type="checkbox"
+              checked={rbBase === LOCAL_BASE}
+              onChange={(e) => toggleLocal(e.target.checked)}
+            />
+            Use local RentBamboo
+          </label>
+          <div className="rb-meta">
+            <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : "bad"}>{bridgeInfo}</span>
+            <span>{fbInfo}</span>
+          </div>
+          <button className="rb-refresh" onClick={load}>
+            Refresh
+          </button>
+        </div>
+      </details>
     </div>
   );
 }

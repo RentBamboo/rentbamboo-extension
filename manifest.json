@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "RentBamboo — Facebook Marketplace",
   "description": "Post your RentBamboo listings to Facebook Marketplace. Fills the rental composer for you; you review and click Publish.",
-  "permissions": ["cookies", "storage", "tabs", "alarms"],
+  "permissions": ["cookies", "storage", "tabs", "alarms", "scripting"],
   "host_permissions": [
     "https://app.rentbamboo.com/*",
     "http://localhost/*",

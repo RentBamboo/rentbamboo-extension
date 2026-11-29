@@ -161,6 +161,40 @@
 }
 .rb-refresh:hover { color: var(--rb-sage-dark); }
 
+/* Developer diagnostics — collapsed by default; the landlord never sees it. */
+.rb-dev-panel {
+  margin-top: 14px;
+  border-top: 1px solid var(--rb-hairline);
+  padding-top: 8px;
+}
+.rb-dev-panel summary {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.rb-dev-panel summary::-webkit-details-marker { display: none; }
+.rb-dev-panel summary:hover { color: var(--rb-sage-dark); }
+.rb-dev-panel[open] summary { color: var(--rb-sage-dark); }
+.rb-dev {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+.rb-dev-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+  cursor: pointer;
+}
+.rb-dev-toggle input { accent-color: var(--rb-sage); }
+
 @media (prefers-reduced-motion: reduce) {
   .rb-btn { transition: none; }
 }

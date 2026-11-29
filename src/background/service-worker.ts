@@ -36,6 +36,7 @@ async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
     let lastError = "no bridge listener in any RB tab";
     for (const tab of tabs) {
       try {
+        await ensureRbBridge(tab.id!);
         const res = (await chrome.tabs.sendMessage(tab.id!, {
           type: "rb-fetch",
           url,
@@ -73,6 +74,33 @@ async function findRbTabs(base: string): Promise<chrome.tabs.Tab[]> {
   return tabs
     .filter((t) => t.id != null && (t.url ?? "").startsWith(base))
     .sort((a, b) => Number(b.active) - Number(a.active));
+}
+
+/**
+ * Ensure the RB bridge content script is present in the tab. Content scripts
+ * only inject on page load, so an already-open RB tab can be missing the
+ * bridge after an extension reload — which is the "Receiving end does not
+ * exist" error. If the bridge doesn't answer a ping, inject it directly via
+ * chrome.scripting so the tab is usable without a manual reload.
+ */
+async function ensureRbBridge(tabId: number): Promise<void> {
+  try {
+    const res = (await chrome.tabs.sendMessage(tabId, { type: "ping" })) as
+      | { ok?: boolean }
+      | undefined;
+    if (res?.ok === true) return; // already there
+  } catch {
+    // fall through to inject
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["src/content/rb-bridge.js"],
+    });
+  } catch {
+    // The tab may not be an RB page or may be mid-navigation; the caller
+    // surfaces a clean error.
+  }
 }
 
 export async function getState() {
@@ -171,6 +199,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
         const tabs = await findRbTabs(base);
         const results: { tabId: number; url: string; bridge: boolean }[] = [];
         for (const t of tabs) {
+          await ensureRbBridge(t.id!);
           try {
             const res = (await chrome.tabs.sendMessage(t.id!, { type: "ping" })) as
               | { ok?: boolean }
