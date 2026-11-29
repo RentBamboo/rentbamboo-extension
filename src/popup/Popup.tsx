@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FbJob } from "../shared/types";
+import "./popup.css";
 
 interface TodoRow {
   listingId: string;
@@ -40,31 +41,7 @@ export function Popup() {
   const [status, setStatus] = useState("");
   const [rbBase, setRbBase] = useState<string>(PROD_BASE);
   const [bridgeInfo, setBridgeInfo] = useState<string>("");
-
-  const checkBridge = async () => {
-    const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
-      ok: boolean;
-      base?: string;
-      tabs?: { tabId: number; url: string; bridge: boolean }[];
-    };
-    if (!res || !res.ok) {
-      setBridgeInfo("Bridge check failed");
-      return;
-    }
-    const ready = res.tabs?.filter((t) => t.bridge) ?? [];
-    setBridgeInfo(
-      ready.length
-        ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
-        : "Bridge: NOT loaded — hard-reload your RentBamboo tab",
-    );
-  };
-
   const [fbInfo, setFbInfo] = useState<string>("");
-
-  const checkFb = async () => {
-    const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
-    setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
-  };
 
   const load = async () => {
     setLoading(true);
@@ -93,6 +70,29 @@ export function Popup() {
     setStatus("Opening RentBamboo… sign in there if needed, then click Refresh.");
   };
 
+  const checkBridge = async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
+      ok: boolean;
+      base?: string;
+      tabs?: { tabId: number; url: string; bridge: boolean }[];
+    };
+    if (!res || !res.ok) {
+      setBridgeInfo("Bridge check failed");
+      return;
+    }
+    const ready = res.tabs?.filter((t) => t.bridge) ?? [];
+    setBridgeInfo(
+      ready.length
+        ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
+        : "Bridge: not loaded — hard-reload your RentBamboo tab",
+    );
+  };
+
+  const checkFb = async () => {
+    const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
+    setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
+  };
+
   useEffect(() => {
     const init = async () => {
       const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
@@ -112,7 +112,7 @@ export function Popup() {
   };
 
   const post = async (row: TodoRow) => {
-    setStatus(`Posting ${row.title}…`);
+    setStatus(`Posting “${row.title}”…`);
     const res = (await chrome.runtime.sendMessage({
       type: "post-listing",
       row: {
@@ -130,9 +130,7 @@ export function Popup() {
     } else if (!res.ok) {
       setError(`Could not post: ${res.reason ?? "unknown"}`);
     } else if (res.delivered) {
-      setStatus(
-        "Fill is running — watch the RentBamboo popover in the composer's top-right corner.",
-      );
+      setStatus("The composer is being filled — review it there, then click Publish.");
     } else {
       setError(
         `Fill handoff failed (${res.lastError || "no bridge"}). Tab landed on: ${res.tabUrl || "?"} — reload the tab and retry.`,
@@ -141,95 +139,82 @@ export function Popup() {
   };
 
   return (
-    <div style={{ width: 360, fontFamily: "-apple-system, Segoe UI, sans-serif", padding: 12 }}>
-      <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>RentBamboo — Marketplace</h2>
-      <div style={{ fontSize: 11, color: bridgeInfo.startsWith("Bridge: OK") ? "#1877f2" : "#b00", marginBottom: 4 }}>
-        {bridgeInfo}
+    <div className="rb-pop">
+      <p className="rb-title">
+        RentBamboo <em>Marketplace</em>
+      </p>
+      <p className="rb-sub">your listings, ready to post</p>
+
+      <div className="rb-meta">
+        <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : "bad"}>{bridgeInfo}</span>
+        <span>{fbInfo}</span>
       </div>
-      <div style={{ fontSize: 11, color: "#555", marginBottom: 8 }}>{fbInfo}</div>
-      <label
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-          fontSize: 12,
-          marginBottom: 10,
-        }}
-      >
+
+      <label className="rb-dev">
         <input
           type="checkbox"
           checked={rbBase === LOCAL_BASE}
           onChange={(e) => toggleLocal(e.target.checked)}
         />
-        Dev: use local RentBamboo (localhost:3000)
+        Dev: use local RentBamboo
       </label>
-      {loading && <p>Loading…</p>}
-      {error && <p style={{ color: "#b00", fontSize: 12 }}>{error}</p>}
+
+      {loading && <p className="rb-empty">Loading…</p>}
+      {error && <p className="rb-status rb-error">{error}</p>}
       {error && error.includes("RentBamboo tab") && (
-        <button onClick={openRb} style={{ fontSize: 12, marginBottom: 8 }}>
+        <button className="rb-btn" onClick={openRb} style={{ fontSize: 11.5 }}>
           Open RentBamboo
         </button>
       )}
       {!loading && !error && groups.length === 0 && (
-        <p style={{ fontSize: 13 }}>Nothing due right now. Check back when a listing is queued.</p>
+        <p className="rb-empty">
+          Nothing due right now — check back when a listing is queued.
+        </p>
       )}
+
       {groups.map((g) => (
         <div key={g.teamId} style={{ marginBottom: 12 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>
-            {g.teamName} · {g.accountName || "no Facebook account"}
-            {g.fbUserId ? ` (FB ${g.fbUserId})` : ""}
+          <div className="rb-team">
+            <span className="n">{g.teamName}</span>
+            <span className="c">
+              {g.accountName || "no Facebook account"} · {g.postedToday} of {g.maxPerDay} posted
+              today{g.fbUserId ? ` · ${g.fbUserId}` : ""}
+            </span>
           </div>
-          <div style={{ fontSize: 11, color: "#666", marginBottom: 4 }}>
-            {g.postedToday}/{g.maxPerDay} posted today
-          </div>
-          {g.capNote && (
-            <div style={{ fontSize: 11, color: "#b26a00", marginBottom: 4 }}>{g.capNote}</div>
-          )}
-          {g.rows.map((row) => {
-            const supported = row.action === "create";
-            return (
-              <div
-                key={row.listingId}
-                style={{
-                  border: "1px solid #ddd",
-                  borderRadius: 8,
-                  padding: 8,
-                  marginBottom: 6,
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 500 }}>{row.title}</div>
-                <div style={{ fontSize: 12, color: "#555" }}>
-                  ${row.price} · {row.action}
-                </div>
-                {supported ? (
-                  <button
-                    onClick={() => post(row)}
-                    style={{
-                      marginTop: 6,
-                      background: "#1877f2",
-                      color: "#fff",
-                      border: 0,
-                      borderRadius: 6,
-                      padding: "6px 12px",
-                      cursor: "pointer",
-                    }}
-                  >
-                    Post
-                  </button>
-                ) : (
-                  <div style={{ fontSize: 11, color: "#888", marginTop: 4 }}>
-                    {row.action === "edit"
-                      ? "Edits coming soon — use the dashboard for now."
-                      : "Removals coming soon — use the dashboard for now."}
+          {g.capNote && <div className="rb-row"><span className="note">{g.capNote}</span></div>}
+          {g.rows.map((row) => (
+            <div className="rb-row" key={row.listingId}>
+              {row.action === "create" ? (
+                <>
+                  <span className="rb-tag">Due</span>
+                  <div className="t">{row.title}</div>
+                  <div className="m">
+                    ${row.price} · {row.action}
                   </div>
-                )}
-              </div>
-            );
-          })}
+                  <button className="rb-btn" onClick={() => post(row)}>
+                    Post to Marketplace
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="t">{row.title}</div>
+                  <div className="m">
+                    ${row.price} · {row.action}
+                  </div>
+                  <div className="note">
+                    {row.action === "edit"
+                      ? "Edits are on their way — use the dashboard for now."
+                      : "Removals are on their way — use the dashboard for now."}
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
         </div>
       ))}
-      {status && <p style={{ fontSize: 12, color: "#1877f2" }}>{status}</p>}
-      <button onClick={load} style={{ marginTop: 8, fontSize: 12 }}>
+
+      {status && !error && <p className="rb-status">{status}</p>}
+      <button className="rb-refresh" onClick={load}>
         Refresh
       </button>
     </div>

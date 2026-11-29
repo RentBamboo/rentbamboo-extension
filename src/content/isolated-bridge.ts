@@ -20,16 +20,47 @@ const style = document.createElement("style");
 style.textContent = `
   #rb-status-popover {
     position: fixed; top: 64px; right: 16px; z-index: 2147483647;
-    font-family: -apple-system, "Segoe UI", sans-serif;
-    background: #fff; border: 1px solid #ddd; border-radius: 10px;
-    box-shadow: 0 4px 16px rgba(0,0,0,.18);
-    padding: 10px 14px; max-width: 280px; display: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background: #fbfaf6; color: #1c1c1a;
+    border-left: 4px solid #6b9e5a;
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(4,60,44,.14);
+    padding: 12px 14px; max-width: 240px;
+    display: none;
+    animation: rb-pop-in 260ms ease-out;
   }
-  #rb-status-popover .rb-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
-  #rb-status-popover .rb-body { font-size: 12px; color: #333; line-height: 1.35; }
-  #rb-status-popover.rb-ready { border-color: #1877f2; box-shadow: 0 0 0 3px rgba(24,119,242,.25); }
-  #rb-status-popover.rb-published { border-color: #1d9a4e; }
-  #rb-status-popover.rb-blocked, #rb-status-popover.rb-error { border-color: #c33; }
+  @keyframes rb-pop-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+  #rb-status-popover .rb-title {
+    font-style: italic; font-weight: 600; font-size: 12.5px; margin: 0 0 3px;
+  }
+  #rb-status-popover .rb-body {
+    font-size: 12px; color: #6a675c; line-height: 1.4;
+  }
+  #rb-status-popover .rb-prog {
+    height: 3px; border-radius: 2px; background: #e9e5d8;
+    margin-top: 8px; overflow: hidden; display: none;
+  }
+  #rb-status-popover .rb-prog i {
+    display: block; height: 100%; width: 0%;
+    background: #6b9e5a; border-radius: 2px;
+    transition: width 300ms ease-out;
+  }
+  #rb-status-popover.rb-filling .rb-prog { display: block; }
+  #rb-status-popover.rb-filling .rb-prog i { width: 55%; }
+  #rb-status-popover.rb-ready { border-left-color: #6b9e5a; }
+  #rb-status-popover.rb-ready .rb-prog { display: block; }
+  #rb-status-popover.rb-ready .rb-prog i { width: 85%; }
+  #rb-status-popover.rb-published .rb-prog { display: block; }
+  #rb-status-popover.rb-published .rb-prog i { width: 100%; }
+  #rb-status-popover.rb-blocked, #rb-status-popover.rb-error { border-left-color: #b3261e; }
+  @media (prefers-reduced-motion: reduce) {
+    #rb-status-popover { animation: none; }
+    #rb-status-popover .rb-prog i { transition: none; }
+  }
 `;
 document.documentElement.appendChild(style);
 
@@ -38,12 +69,13 @@ popover.id = "rb-status-popover";
 popover.innerHTML = `
   <div class="rb-title">RentBamboo</div>
   <div class="rb-body">…</div>
+  <div class="rb-prog"><i></i></div>
 `;
 document.documentElement.appendChild(popover);
 
 let showPopover = location.pathname.startsWith("/marketplace");
 popover.querySelector(".rb-body")!.textContent =
-  "Watching — click Post in the RentBamboo popup to fill a listing.";
+  "Ready when you are — click Post in the RentBamboo popup to fill a listing.";
 popover.style.display = showPopover ? "block" : "none";
 
 function setStatus(state: string, text: string) {
