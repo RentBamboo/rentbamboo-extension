@@ -5,6 +5,7 @@
  * extension is authorized by the member's live RentBamboo session.
  */
 import type { FbJob, FillReport } from "../shared/types";
+import { clearLog, log, sendLogToRb, setRbClient, type LogLevel } from "./log";
 
 const RB_BASE_DEFAULT = "https://app.rentbamboo.com";
 
@@ -22,7 +23,7 @@ interface ApiResult<T> {
   reason?: string;
 }
 
-async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
+async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const base = await getRbBase();
     const url = `${base}${path}`;
@@ -68,6 +69,22 @@ async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
   }
 }
 
+/** rb() with a log entry for every call: path, status, duration, reason. */
+async function rb<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
+  const startedAt = Date.now();
+  const res = await rbRaw<T>(path, init);
+  await log(res.ok ? "info" : "warn", "rb", {
+    path,
+    status: res.status,
+    durationMs: Date.now() - startedAt,
+    ...(res.ok || !res.reason ? {} : { reason: res.reason }),
+  });
+  return res;
+}
+
+// Give log.ts a handle on the client so sendLogToRb() can POST entries.
+setRbClient(rb);
+
 /** Find open tabs on the given RB origin (no match-pattern port quirks). */
 async function findRbTabs(base: string): Promise<chrome.tabs.Tab[]> {
   const tabs = await chrome.tabs.query({});
@@ -112,31 +129,53 @@ export async function getTodo() {
 }
 
 export async function claim(listingId: string, fbUserId: string) {
-  return rb<unknown>("/api/marketplace/extension/claim", {
+  const r = await rb<unknown>("/api/marketplace/extension/claim", {
     method: "POST",
     body: JSON.stringify({ listingId, fbUserId }),
   });
+  await log(r.ok ? "info" : "warn", "claim", {
+    listingId,
+    status: r.status,
+    ...(r.ok || !r.reason ? {} : { reason: r.reason }),
+  });
+  return r;
 }
 
 export async function release(listingId: string) {
-  return rb<unknown>("/api/marketplace/extension/release", {
+  const r = await rb<unknown>("/api/marketplace/extension/release", {
     method: "POST",
     body: JSON.stringify({ listingId }),
   });
+  await log(r.ok ? "info" : "warn", "release", {
+    listingId,
+    status: r.status,
+    ...(r.ok || !r.reason ? {} : { reason: r.reason }),
+  });
+  return r;
 }
 
 export async function report(listingId: string, outcome: Record<string, unknown>) {
-  return rb<unknown>("/api/marketplace/extension/report", {
+  const r = await rb<unknown>("/api/marketplace/extension/report", {
     method: "POST",
     body: JSON.stringify({ listingId, outcome }),
   });
+  await log(r.ok ? "info" : "warn", "report", {
+    listingId,
+    outcome,
+    ...(r.ok || !r.reason ? {} : { status: r.status, reason: r.reason }),
+  });
+  return r;
 }
 
 export async function getFbUserId(): Promise<string | null> {
   try {
     const cookie = await chrome.cookies.get({ url: "https://www.facebook.com", name: "c_user" });
     return cookie?.value ?? null;
-  } catch {
+  } catch (e) {
+    // A thrown cookies.get() is an extension failure, not "signed out".
+    await log("error", "fb-user-id", {
+      reason: e instanceof Error ? e.message : String(e),
+    });
     return null;
   }
 }
@@ -169,6 +208,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     tabId?: number;
     base?: string;
     outcome?: Record<string, unknown>;
+    level?: LogLevel;
+    event?: string;
+    attrs?: Record<string, unknown>;
+    message?: string;
     row?: {
       listingId: string;
       action: "create" | "edit" | "remove";
@@ -269,6 +312,25 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     return true;
   }
 
+  if (m?.type === "rb-log" && m.level && m.event) {
+    const level: LogLevel = m.level === "warn" || m.level === "error" ? m.level : "info";
+    log(level, m.event, {
+      ...(m.attrs ?? {}),
+      ...(m.message ? { message: m.message } : {}),
+    }).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (m?.type === "log-clear") {
+    clearLog().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (m?.type === "log-send") {
+    sendLogToRb().then((r) => sendResponse(r));
+    return true;
+  }
+
   return undefined;
 });
 
@@ -291,6 +353,13 @@ async function handleStartJob(
   const photos = await photosToDataUrls(job.payload.photos ?? []);
   const fillJob: FbJob = { ...job, payload: { ...job.payload, photos } };
   const wait = await waitForBridge(tabId);
+  await log(wait.ok ? "info" : "warn", "bridge-wait", {
+    listingId: job.listingId,
+    tabId,
+    ok: wait.ok,
+    url: wait.url,
+    ...(wait.ok ? {} : { error: wait.error }),
+  });
   if (!wait.ok) {
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
   }
@@ -298,8 +367,19 @@ async function handleStartJob(
     const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job: fillJob })) as
       | { ok?: boolean; delivered?: boolean }
       | undefined;
+    await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
+      listingId: job.listingId,
+      tabId,
+      delivered: res?.ok === true,
+    });
     return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
   } catch (e) {
+    await log("warn", "bridge-delivery", {
+      listingId: job.listingId,
+      tabId,
+      delivered: false,
+      error: (e as Error).message,
+    });
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
   }
 }
@@ -336,6 +416,13 @@ async function handlePostListing(row: {
   };
 
   const wait = await waitForBridge(tabId);
+  await log(wait.ok ? "info" : "warn", "bridge-wait", {
+    listingId: row.listingId,
+    tabId,
+    ok: wait.ok,
+    url: wait.url,
+    ...(wait.ok ? {} : { error: wait.error }),
+  });
   if (!wait.ok) {
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
   }
@@ -343,8 +430,19 @@ async function handlePostListing(row: {
     const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
       | { ok?: boolean; delivered?: boolean }
       | undefined;
+    await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
+      listingId: row.listingId,
+      tabId,
+      delivered: res?.ok === true,
+    });
     return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
   } catch (e) {
+    await log("warn", "bridge-delivery", {
+      listingId: row.listingId,
+      tabId,
+      delivered: false,
+      error: (e as Error).message,
+    });
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
   }
 }
@@ -401,10 +499,14 @@ async function waitForBridge(
  */
 async function photosToDataUrls(urls: string[]): Promise<string[]> {
   const out: string[] = [];
+  let skipped = 0;
   for (const u of urls) {
     try {
       const res = await fetch(u);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        skipped += 1;
+        continue;
+      }
       const bytes = new Uint8Array(await res.arrayBuffer());
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -412,8 +514,11 @@ async function photosToDataUrls(urls: string[]): Promise<string[]> {
       }
       out.push("data:image/jpeg;base64," + btoa(bin));
     } catch {
-      // skip this photo
+      skipped += 1;
     }
+  }
+  if (skipped > 0) {
+    await log("warn", "photos-skipped", { skipped, total: urls.length });
   }
   return out;
 }
@@ -421,6 +526,14 @@ async function photosToDataUrls(urls: string[]): Promise<string[]> {
 async function handleFillReport(tabId: number, fillReport: FillReport) {
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
+  await log(fillReport.errors.length ? "warn" : "info", "fill-report", {
+    listingId: active.listingId,
+    steps: fillReport.steps,
+    errors: fillReport.errors,
+    next: fillReport.next,
+    step2: fillReport.step2,
+    addressUnresolved: fillReport.addressUnresolved,
+  });
   // The fill completing is not a terminal state — the row stays claimed
   // while the member reviews. Only an unresolved address is fatal to the
   // fill: report it so the backoff requeues the row for a retry.
@@ -429,15 +542,86 @@ async function handleFillReport(tabId: number, fillReport: FillReport) {
     await setActive(null);
     return { ok: r.ok, reason: r.reason };
   }
+  // Composer breakage (photos, fields, etc.): hand it to RB's backoff ladder
+  // like any worker error instead of leaving the row hanging.
+  if (fillReport.errors.length > 0) {
+    const r = await report(active.listingId, {
+      outcome: "error",
+      message: "fill incomplete: " + fillReport.errors.slice(0, 3).join("; "),
+    });
+    return { ok: r.ok, reason: r.reason };
+  }
   return { ok: true };
+}
+
+/* ── Pending publish outcomes ──────────────────────────────────── */
+
+interface PendingOutcome {
+  id: string;
+  listingId: string;
+  outcome: Record<string, unknown>;
+  queuedAt: number;
+}
+
+const PENDING_KEY = "pendingOutcomes";
+
+async function getPending(): Promise<PendingOutcome[]> {
+  try {
+    const r = await chrome.storage.session.get(PENDING_KEY);
+    const v = r[PENDING_KEY];
+    return Array.isArray(v) ? (v as PendingOutcome[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function setPending(list: PendingOutcome[]): Promise<void> {
+  try {
+    await chrome.storage.session.set({ [PENDING_KEY]: list });
+  } catch (e) {
+    await log("error", "pending-store", {
+      reason: e instanceof Error ? e.message : String(e),
+    });
+  }
 }
 
 async function handlePublishOutcome(tabId: number, outcome: Record<string, unknown>) {
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
-  const r = await report(active.listingId, outcome);
-  await setActive(null);
-  return { ok: r.ok, reason: r.reason };
+  const listingId = active.listingId;
+  // Persist first: if the report fails or the SW dies mid-call, the retry
+  // alarm still owns the outcome — the bridge only claims success when we
+  // answer { ok: true }.
+  const pending = await getPending();
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  pending.push({ id, listingId, outcome, queuedAt: Date.now() });
+  await setPending(pending);
+  const r = await report(listingId, outcome);
+  if (r.ok) {
+    const rest = (await getPending()).filter((p) => p.id !== id);
+    await setPending(rest);
+    await setActive(null);
+    return { ok: true };
+  }
+  return { ok: false, reason: r.reason };
+}
+
+/** Retry every queued outcome; failures stay queued for the next tick. */
+async function drainPendingOutcomes(): Promise<void> {
+  const pending = await getPending();
+  if (!pending.length) return;
+  const remaining: PendingOutcome[] = [];
+  for (const p of pending) {
+    const r = await report(p.listingId, p.outcome);
+    if (r.ok) {
+      // The outcome is terminal for that claim — drop the local job too.
+      const active = await getActive();
+      if (active && active.listingId === p.listingId) await setActive(null);
+    } else {
+      remaining.push(p); // report() already rb-logged the failure
+    }
+  }
+  await setPending(remaining);
 }
 
 async function handleRelease(listingId: string) {
@@ -445,26 +629,88 @@ async function handleRelease(listingId: string) {
   if (!active) return { ok: true };
   if (listingId && active.listingId !== listingId) return { ok: true };
   const r = await release(active.listingId);
-  await setActive(null);
-  return { ok: r.ok, reason: r.reason };
+  if (r.ok) {
+    await setActive(null);
+    return { ok: true };
+  }
+  // Keep the job so the retry alarm can release it later.
+  await log("warn", "release-failed", {
+    listingId: active.listingId,
+    trigger: "manual",
+    status: r.status,
+    reason: r.reason,
+  });
+  return { ok: false, reason: r.reason };
+}
+
+/**
+ * Release an active job, keeping it in place on failure so the retry alarms
+ * can release it later (a failed release must never silently strand the row).
+ */
+async function tryReleaseActive(active: ActiveJob, trigger: string): Promise<boolean> {
+  const r = await release(active.listingId);
+  if (r.ok) {
+    await setActive(null);
+    return true;
+  }
+  await log("warn", "release-failed", {
+    listingId: active.listingId,
+    trigger,
+    status: r.status,
+    reason: r.reason,
+  });
+  return false;
+}
+
+/** If an active job's tab is gone (its release failed when it closed), retry. */
+async function retryOrphanedRelease(): Promise<void> {
+  const active = await getActive();
+  if (!active) return;
+  try {
+    await chrome.tabs.get(active.tabId); // throws when the tab is gone
+  } catch {
+    await tryReleaseActive(active, "retry-orphan");
+  }
 }
 
 /* ── Tab lifecycle: release a job when its tab closes ──────────── */
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const active = await getActive();
-  if (active && active.tabId === tabId) {
-    await release(active.listingId);
-    await setActive(null);
-  }
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void (async () => {
+    try {
+      const active = await getActive();
+      if (active && active.tabId === tabId) {
+        await tryReleaseActive(active, "tab-closed");
+      }
+    } catch (e) {
+      await log("error", "tab-removed", {
+        tabId,
+        reason: e instanceof Error ? e.message : String(e),
+      });
+    }
+  })();
 });
 
 chrome.alarms.create("claim-ttl", { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name !== "claim-ttl") return;
-  const active = await getActive();
-  if (active && Date.now() - active.claimedAt > 30 * 60 * 1000) {
-    await release(active.listingId);
-    await setActive(null);
-  }
+chrome.alarms.create("retry-outcomes", { periodInMinutes: 2 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  void (async () => {
+    try {
+      if (alarm.name === "claim-ttl") {
+        const active = await getActive();
+        if (active && Date.now() - active.claimedAt > 30 * 60 * 1000) {
+          await tryReleaseActive(active, "claim-ttl");
+        }
+      }
+      if (alarm.name === "claim-ttl" || alarm.name === "retry-outcomes") {
+        await drainPendingOutcomes();
+        await retryOrphanedRelease();
+      }
+    } catch (e) {
+      await log("error", "alarm", {
+        name: alarm.name,
+        reason: e instanceof Error ? e.message : String(e),
+      });
+    }
+  })();
 });

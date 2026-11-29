@@ -419,6 +419,54 @@ html, body {
 }
 .rb-dev-toggle input { accent-color: var(--rb-sage); }
 
+/* ── Developer log viewer ── */
+.rb-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rb-hairline);
+  margin-top: 2px;
+}
+.rb-log-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+}
+.rb-log-actions { display: flex; gap: 12px; }
+.rb-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 170px;
+  overflow-y: auto;
+  scrollbar-width: none; /* Firefox */
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.rb-log-list::-webkit-scrollbar {
+  display: none; /* Chrome — hidden scrollbar, still scrollable */
+}
+.rb-log-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 7px;
+  align-items: baseline;
+}
+.rb-log-ts { color: var(--rb-muted); flex: none; }
+.rb-log-event { font-weight: 650; }
+.rb-log-attrs { color: var(--rb-muted-2); word-break: break-all; }
+.rb-log-info { color: var(--rb-muted-2); }
+.rb-log-info .rb-log-event { color: var(--rb-sage-dark); }
+.rb-log-warn { color: #a06a10; }
+.rb-log-warn .rb-log-event { color: #a06a10; }
+.rb-log-error { color: var(--rb-danger); }
+.rb-log-empty { color: var(--rb-muted); font-style: italic; }
+
 @media (prefers-reduced-motion: reduce) {
   .rb-btn { transition: none; }
 }

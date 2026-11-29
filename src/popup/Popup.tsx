@@ -36,6 +36,13 @@ interface ApiResult<T> {
   reason?: string;
 }
 
+interface LogEntry {
+  ts: number;
+  level: "info" | "warn" | "error";
+  event: string;
+  attrs: Record<string, unknown>;
+}
+
 export function Popup() {
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
@@ -45,6 +52,7 @@ export function Popup() {
   const [rbBase, setRbBase] = useState<string>(PROD_BASE);
   const [bridgeInfo, setBridgeInfo] = useState<string>("");
   const [fbInfo, setFbInfo] = useState<string>("");
+  const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
 
   const activeGroup = groups.find((g) => g.teamId === activeTeamId) ?? groups[0] ?? null;
   const currentTeamId = activeGroup?.teamId ?? null;
@@ -52,26 +60,31 @@ export function Popup() {
   const load = async () => {
     setLoading(true);
     setError(null);
-    const res = (await chrome.runtime.sendMessage({ type: "rb-todo" })) as ApiResult<{
-      groups: TodoGroup[];
-    }>;
-    if (!res || !res.ok) {
-      setError(
-        res?.reason === "no-rb-tab"
-          ? "Open RentBamboo in a tab first, then refresh."
-          : res?.reason
-            ? `Couldn't load your queue (${res.status}). Try again.`
-            : "Couldn't load your queue. Are you signed into RentBamboo?",
-      );
-    } else {
-      const g = res.data?.groups ?? [];
-      setGroups(g);
-      // Keep the previously selected team if it's still present, else first.
-      if (!g.some((x) => x.teamId === activeTeamId)) {
-        setActiveTeamId(g[0]?.teamId ?? null);
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: "rb-todo" })) as ApiResult<{
+        groups: TodoGroup[];
+      }>;
+      if (!res || !res.ok) {
+        setError(
+          res?.reason === "no-rb-tab"
+            ? "Open RentBamboo in a tab first, then refresh."
+            : res?.reason
+              ? `Couldn't load your queue (${res.status}). Try again.`
+              : "Couldn't load your queue. Are you signed into RentBamboo?",
+        );
+      } else {
+        const g = res.data?.groups ?? [];
+        setGroups(g);
+        // Keep the previously selected team if it's still present, else first.
+        if (!g.some((x) => x.teamId === activeTeamId)) {
+          setActiveTeamId(g[0]?.teamId ?? null);
+        }
       }
+    } catch {
+      setError("The extension didn't respond — reload it and retry.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const openRb = async () => {
@@ -80,35 +93,84 @@ export function Popup() {
   };
 
   const checkBridge = async () => {
-    const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
-      ok: boolean;
-      base?: string;
-      tabs?: { tabId: number; url: string; bridge: boolean }[];
-    };
-    if (!res || !res.ok) {
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
+        ok: boolean;
+        base?: string;
+        tabs?: { tabId: number; url: string; bridge: boolean }[];
+      };
+      if (!res || !res.ok) {
+        setBridgeInfo("Bridge check failed");
+        return;
+      }
+      const ready = res.tabs?.filter((t) => t.bridge) ?? [];
+      setBridgeInfo(
+        ready.length
+          ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
+          : "Bridge: not loaded",
+      );
+    } catch {
       setBridgeInfo("Bridge check failed");
-      return;
     }
-    const ready = res.tabs?.filter((t) => t.bridge) ?? [];
-    setBridgeInfo(
-      ready.length
-        ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
-        : "Bridge: not loaded",
-    );
   };
 
   const checkFb = async () => {
-    const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
-    setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
+    try {
+      const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
+      setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
+    } catch {
+      setFbInfo("Facebook check failed");
+    }
+  };
+
+  const loadLog = async () => {
+    try {
+      const r = await chrome.storage.local.get("rbLog");
+      const entries = Array.isArray(r.rbLog) ? (r.rbLog as LogEntry[]) : [];
+      setLogEntries(entries.slice(-30).reverse());
+    } catch {
+      setLogEntries([]);
+    }
+  };
+
+  const clearLog = async () => {
+    try {
+      await chrome.runtime.sendMessage({ type: "log-clear" });
+    } catch {
+      // fall through to reload
+    }
+    await loadLog();
+  };
+
+  const sendLog = async () => {
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: "log-send" })) as
+        | { ok?: boolean; sent?: number; failed?: number; reason?: string }
+        | undefined;
+      setStatus(
+        res?.ok
+          ? `Log sent to RentBamboo (${res.sent ?? 0} entries).`
+          : `Couldn't send the log${res?.reason ? ` — ${res.reason}` : ""}.`,
+      );
+    } catch {
+      setStatus("Couldn't send the log — the extension didn't respond.");
+    }
+    await loadLog();
   };
 
   useEffect(() => {
     const init = async () => {
-      const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
-      setRbBase(base || PROD_BASE);
-      await checkBridge();
-      await checkFb();
-      await load();
+      try {
+        const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
+        setRbBase(base || PROD_BASE);
+        await checkBridge();
+        await checkFb();
+        await load();
+        await loadLog();
+      } catch {
+        setError("The extension didn't respond — reload it and retry.");
+        setLoading(false);
+      }
     };
     init();
   }, []);
@@ -122,26 +184,30 @@ export function Popup() {
 
   const post = async (row: TodoRow) => {
     setStatus(`Posting “${row.title}”…`);
-    const res = (await chrome.runtime.sendMessage({
-      type: "post-listing",
-      row: {
-        listingId: row.listingId,
-        action: row.action,
-        payload: row.payload,
-        fbItemId: row.fbItemId,
-        fbListingUrl: row.fbListingUrl,
-      },
-    })) as
-      | { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }
-      | undefined;
-    if (!res) {
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: "post-listing",
+        row: {
+          listingId: row.listingId,
+          action: row.action,
+          payload: row.payload,
+          fbItemId: row.fbItemId,
+          fbListingUrl: row.fbListingUrl,
+        },
+      })) as
+        | { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }
+        | undefined;
+      if (!res) {
+        setError("The extension didn't respond — reload it and retry.");
+      } else if (!res.ok) {
+        setError(`Could not post: ${res.reason ?? "unknown"}`);
+      } else if (res.delivered) {
+        setStatus("The composer is being filled — review it there, then click Publish.");
+      } else {
+        setError("Couldn't connect to the Facebook composer — reload the tab and retry.");
+      }
+    } catch {
       setError("The extension didn't respond — reload it and retry.");
-    } else if (!res.ok) {
-      setError(`Could not post: ${res.reason ?? "unknown"}`);
-    } else if (res.delivered) {
-      setStatus("The composer is being filled — review it there, then click Publish.");
-    } else {
-      setError("Couldn't connect to the Facebook composer — reload the tab and retry.");
     }
   };
 
@@ -296,6 +362,36 @@ export function Popup() {
           <button className="rb-refresh" onClick={load}>
             Refresh
           </button>
+        </div>
+        <div className="rb-log">
+          <div className="rb-log-head">
+            <span>Log</span>
+            <span className="rb-log-actions">
+              <button className="rb-refresh" onClick={clearLog}>
+                Clear
+              </button>
+              <button className="rb-refresh" onClick={sendLog}>
+                Send log to RB
+              </button>
+            </span>
+          </div>
+          <div className="rb-log-list">
+            {logEntries.length === 0 ? (
+              <span className="rb-log-empty">No entries yet.</span>
+            ) : (
+              logEntries.map((e, i) => (
+                <div key={`${e.ts}-${i}`} className={`rb-log-entry rb-log-${e.level}`}>
+                  <span className="rb-log-ts">
+                    {new Date(e.ts).toLocaleTimeString([], { hour12: false })}
+                  </span>
+                  <span className="rb-log-event">{e.event}</span>
+                  {Object.keys(e.attrs ?? {}).length > 0 && (
+                    <span className="rb-log-attrs">{JSON.stringify(e.attrs)}</span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </details>
     </div>

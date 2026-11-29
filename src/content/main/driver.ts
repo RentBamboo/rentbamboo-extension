@@ -168,7 +168,11 @@ export async function runFill(payload: FbPayload): Promise<FillReport> {
  * FB's duplicate-refusal banner (post was blocked) and reports it as an
  * error so RB's backoff handles it instead of the row hanging.
  */
-function watchPublishOutcome(timeoutMs = 120_000) {
+function watchPublishOutcome(timeoutMs = 20 * 60_000) {
+  // 20 min: generous for FB's slow publish flow, still under the 30-min
+  // claim TTL. On timeout we surface an error outcome so RB's backoff
+  // requeues the row with a visible error instead of silently releasing it
+  // into a duplicate post.
   const startedAt = Date.now();
   const timer = setInterval(() => {
     const href = location.href;
@@ -214,6 +218,15 @@ function watchPublishOutcome(timeoutMs = 120_000) {
     }
     if (Date.now() - startedAt > timeoutMs) {
       clearInterval(timer);
+      post({
+        type: "rb-status",
+        state: "warn",
+        text: "Still waiting — if you clicked Publish, tell RentBamboo; the listing will be offered again",
+      });
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "error", message: "publish_not_detected_timeout" },
+      });
     }
   }, 2000);
 }

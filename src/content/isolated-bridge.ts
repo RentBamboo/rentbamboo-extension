@@ -57,6 +57,7 @@ style.textContent = `
   #rb-status-popover.rb-published .rb-prog { display: block; }
   #rb-status-popover.rb-published .rb-prog i { width: 100%; }
   #rb-status-popover.rb-blocked, #rb-status-popover.rb-error { border-left-color: #b3261e; }
+  #rb-status-popover.rb-warn { border-left-color: #b45309; }
   @media (prefers-reduced-motion: reduce) {
     #rb-status-popover { animation: none; }
     #rb-status-popover .rb-prog i { transition: none; }
@@ -120,10 +121,58 @@ window.addEventListener("message", (ev) => {
     } else {
       setStatus("ready", "Fill complete. Review, then click Publish.");
     }
-    chrome.runtime.sendMessage({ type: "fill-report", report }).catch(() => {});
+    // Forward to the SW (error reporting + logging) and only trust the
+    // status above if the SW actually received it.
+    chrome.runtime
+      .sendMessage({ type: "fill-report", report })
+      .then((res: { ok?: boolean } | undefined) => {
+        if (res && res.ok) return;
+        setStatus("error", "RentBamboo couldn't record the fill result.");
+      })
+      .catch(() => {});
+    chrome.runtime
+      .sendMessage({
+        type: "rb-log",
+        level: report.errors.length ? "warn" : "info",
+        event: "fill-report",
+        attrs: {
+          steps: report.steps,
+          errors: report.errors,
+          addressUnresolved: report.addressUnresolved,
+        },
+      })
+      .catch(() => {});
   } else if (msg.type === "rb-publish-outcome") {
-    setStatus("published", "Published ✓ — RentBamboo has been updated.");
-    chrome.runtime.sendMessage({ type: "publish-outcome", outcome: msg.outcome }).catch(() => {});
+    const outcome = msg.outcome as { outcome?: string } | undefined;
+    const isPublished = outcome?.outcome === "published";
+    // Only claim success once the SW confirms RB recorded the outcome; on
+    // failure RB's retry queue still owns the row and the popover must say so.
+    chrome.runtime
+      .sendMessage({ type: "publish-outcome", outcome: msg.outcome })
+      .then((res: { ok?: boolean } | undefined) => {
+        if (!res || !res.ok) {
+          setStatus(
+            "error",
+            isPublished
+              ? "Published, but RentBamboo couldn't be updated — it will retry."
+              : "RentBamboo couldn't be updated — it will retry.",
+          );
+          return;
+        }
+        if (isPublished) {
+          setStatus("published", "Published ✓ — RentBamboo has been updated.");
+        } else {
+          setStatus("warn", "RentBamboo has been notified — the listing will be offered again.");
+        }
+      })
+      .catch(() => {
+        setStatus(
+          "error",
+          isPublished
+            ? "Published, but RentBamboo couldn't be updated — it will retry."
+            : "RentBamboo couldn't be updated — it will retry.",
+        );
+      });
   }
 });
 
