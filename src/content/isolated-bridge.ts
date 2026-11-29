@@ -41,7 +41,10 @@ popover.innerHTML = `
 `;
 document.documentElement.appendChild(popover);
 
-let showPopover = location.pathname.includes("/marketplace/create");
+let showPopover = location.pathname.startsWith("/marketplace");
+popover.querySelector(".rb-body")!.textContent =
+  "Watching — click Post in the RentBamboo popup to fill a listing.";
+popover.style.display = showPopover ? "block" : "none";
 
 function setStatus(state: string, text: string) {
   popover.className = `rb-${state}`;
