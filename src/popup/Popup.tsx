@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FbJob } from "../shared/types";
+import { TeamSelect } from "./ui/team-select";
 import "./popup.css";
 
 interface TodoRow {
@@ -189,18 +190,15 @@ export function Popup() {
               )}
             </span>
             <span className="rb-team-name">{activeGroup.teamName}</span>
-            <select
-              className="rb-team-switch"
+            <TeamSelect
               value={currentTeamId ?? ""}
-              onChange={(e) => setActiveTeamId(e.target.value)}
-              aria-label="Switch team"
-            >
-              {groups.map((g) => (
-                <option key={g.teamId} value={g.teamId}>
-                  {g.teamName}
-                </option>
-              ))}
-            </select>
+              onValueChange={setActiveTeamId}
+              options={groups.map((g) => ({
+                value: g.teamId,
+                label: g.teamName,
+                logo: g.teamLogo,
+              }))}
+            />
           </div>
           <div className="rb-team-meta">
             {activeGroup.accountName || "no Facebook account"} · {activeGroup.postedToday} of{" "}
