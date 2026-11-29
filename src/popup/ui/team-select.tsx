@@ -28,7 +28,12 @@ export function TeamSelect({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className="rb-select-content" position="popper" sideOffset={4}>
+        <Select.Content
+          className="rb-select-content"
+          position="popper"
+          sideOffset={4}
+          align="end"
+        >
           <Select.Viewport className="rb-select-viewport">
             {options.map((opt) => (
               <Select.Item key={opt.value} value={opt.value} className="rb-select-item">
