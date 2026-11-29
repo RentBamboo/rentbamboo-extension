@@ -22,8 +22,14 @@
   color: var(--rb-ink);
   padding: 16px;
   min-width: 340px;
+  max-height: 560px;
+  overflow-y: auto;
+  scrollbar-width: none; /* Firefox */
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+.rb-pop::-webkit-scrollbar {
+  display: none; /* Chrome — hide the right-side scrollbar */
 }
 
 .rb-title {
@@ -77,6 +83,59 @@
 .rb-team .n { font-size: 13px; font-weight: 600; }
 .rb-team .c { font-size: 11px; color: var(--rb-muted); }
 
+/* Team selector — one team at a time at the top, image + name */
+.rb-team-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+  background: var(--rb-card);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 14px;
+  box-shadow: var(--rb-shadow);
+}
+.rb-team-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--rb-sage-wash);
+}
+.rb-team-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.rb-team-initial {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--rb-sage-dark);
+}
+.rb-team-name {
+  font-size: 13px;
+  font-weight: 650;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rb-team-switch {
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--rb-muted-2);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  max-width: 90px;
+}
+.rb-team-meta {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+  margin: 2px 2px 12px;
+}
+
 .rb-row {
   background: var(--rb-card);
   border: 1px solid var(--rb-hairline);
@@ -108,6 +167,27 @@
   color: var(--rb-muted);
   margin-top: 4px;
 }
+
+/* Card with a square rounded thumbnail on the left */
+.rb-row-card {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.rb-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--rb-sage-wash);
+  border: 1px solid var(--rb-hairline);
+}
+.rb-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.rb-thumb-empty { font-size: 20px; }
+.rb-row-body { min-width: 0; flex: 1; }
 
 .rb-btn {
   font-size: 12px;

@@ -16,6 +16,7 @@ interface TodoRow {
 interface TodoGroup {
   teamId: string;
   teamName: string;
+  teamLogo: string | null;
   accountName: string;
   fbUserId: string | null;
   postedToday: number;
@@ -36,12 +37,16 @@ interface ApiResult<T> {
 
 export function Popup() {
   const [groups, setGroups] = useState<TodoGroup[]>([]);
+  const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [rbBase, setRbBase] = useState<string>(PROD_BASE);
   const [bridgeInfo, setBridgeInfo] = useState<string>("");
   const [fbInfo, setFbInfo] = useState<string>("");
+
+  const activeGroup = groups.find((g) => g.teamId === activeTeamId) ?? groups[0] ?? null;
+  const currentTeamId = activeGroup?.teamId ?? null;
 
   const load = async () => {
     setLoading(true);
@@ -58,7 +63,12 @@ export function Popup() {
             : "Couldn't load your queue. Are you signed into RentBamboo?",
       );
     } else {
-      setGroups(res.data?.groups ?? []);
+      const g = res.data?.groups ?? [];
+      setGroups(g);
+      // Keep the previously selected team if it's still present, else first.
+      if (!g.some((x) => x.teamId === activeTeamId)) {
+        setActiveTeamId(g[0]?.teamId ?? null);
+      }
     }
     setLoading(false);
   };
@@ -152,56 +162,91 @@ export function Popup() {
         </>
       )}
 
-      {!loading && !error && groups.length === 0 && (
-        <p className="rb-empty">
-          Nothing due right now — check back when a listing is queued.
-        </p>
-      )}
-
-      {groups.map((g) => (
-        <div key={g.teamId} style={{ marginBottom: 12 }}>
-          <div className="rb-team">
-            <span className="n">{g.teamName}</span>
-            <span className="c">
-              {g.accountName || "no Facebook account"} · {g.postedToday} of {g.maxPerDay} posted
-              today
+      {!loading && !error && activeGroup && (
+        <>
+          {/* Team selector — one team at a time, image + name */}
+          <div className="rb-team-select">
+            <span className="rb-team-avatar">
+              {activeGroup.teamLogo ? (
+                <img src={activeGroup.teamLogo} alt="" />
+              ) : (
+                <span className="rb-team-initial">
+                  {(activeGroup.teamName || "?").charAt(0).toUpperCase()}
+                </span>
+              )}
             </span>
+            <span className="rb-team-name">{activeGroup.teamName}</span>
+            <select
+              className="rb-team-switch"
+              value={currentTeamId ?? ""}
+              onChange={(e) => setActiveTeamId(e.target.value)}
+              aria-label="Switch team"
+            >
+              {groups.map((g) => (
+                <option key={g.teamId} value={g.teamId}>
+                  {g.teamName}
+                </option>
+              ))}
+            </select>
           </div>
-          {g.capNote && (
+          <div className="rb-team-meta">
+            {activeGroup.accountName || "no Facebook account"} · {activeGroup.postedToday} of{" "}
+            {activeGroup.maxPerDay} posted today
+          </div>
+
+          {activeGroup.capNote && (
             <div className="rb-row">
-              <span className="note">{g.capNote}</span>
+              <span className="note">{activeGroup.capNote}</span>
             </div>
           )}
-          {g.rows.map((row) => (
-            <div className="rb-row" key={row.listingId}>
-              {row.action === "create" ? (
-                <>
-                  <span className="rb-tag">Due</span>
-                  <div className="t">{row.title}</div>
-                  <div className="m">
-                    ${row.price} · {row.action}
-                  </div>
-                  <button className="rb-btn" onClick={() => post(row)}>
-                    Post to Marketplace
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className="t">{row.title}</div>
-                  <div className="m">
-                    ${row.price} · {row.action}
-                  </div>
-                  <div className="note">
-                    {row.action === "edit"
-                      ? "Edits are on their way — use the dashboard for now."
-                      : "Removals are on their way — use the dashboard for now."}
-                  </div>
-                </>
-              )}
+
+          {activeGroup.rows.length === 0 && (
+            <p className="rb-empty">Nothing due for this team right now.</p>
+          )}
+
+          {activeGroup.rows.map((row) => (
+            <div className="rb-row rb-row-card" key={row.listingId}>
+              <span className="rb-thumb">
+                {row.payload?.photos?.[0] ? (
+                  <img src={row.payload.photos[0]} alt="" />
+                ) : (
+                  <span className="rb-thumb-empty">🏠</span>
+                )}
+              </span>
+              <span className="rb-row-body">
+                {row.action === "create" ? (
+                  <>
+                    <span className="rb-tag">Due</span>
+                    <div className="t">{row.title}</div>
+                    <div className="m">
+                      ${row.price} · {row.action}
+                    </div>
+                    <button className="rb-btn" onClick={() => post(row)}>
+                      Post to Marketplace
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="t">{row.title}</div>
+                    <div className="m">
+                      ${row.price} · {row.action}
+                    </div>
+                    <div className="note">
+                      {row.action === "edit"
+                        ? "Edits are on their way — use the dashboard for now."
+                        : "Removals are on their way — use the dashboard for now."}
+                    </div>
+                  </>
+                )}
+              </span>
             </div>
           ))}
-        </div>
-      ))}
+        </>
+      )}
+
+      {!loading && !error && !activeGroup && (
+        <p className="rb-empty">Nothing due right now — check back when a listing is queued.</p>
+      )}
 
       {status && !error && <p className="rb-status">{status}</p>}
 
