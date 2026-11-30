@@ -169,7 +169,7 @@ export async function getTodo() {
 
 export async function getPropertyLinks(teamId: string) {
   return rb<unknown>(
-    `/api/teams/properties/insert-links?teamId=${encodeURIComponent(teamId)}&includePhotos=1`,
+    `/api/teams/properties/insert-links?teamId=${encodeURIComponent(teamId)}`,
   );
 }
 

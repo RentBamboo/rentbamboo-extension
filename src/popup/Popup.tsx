@@ -317,7 +317,6 @@ export function Popup() {
                 </span>
               )}
             </span>
-            <span className="rb-team-name">{activeGroup.teamName}</span>
             <TeamSelect
               value={currentTeamId ?? ""}
               onValueChange={setActiveTeamId}

@@ -1,12 +1,10 @@
 /**
- * Team switcher — a native <select> styled to the Editorial tokens.
+ * Team switcher — a native <select> styled to feel like a team picker.
  *
- * We started with a Radix Select, but it fought the extension popup
- * environment (the portal + blur/focus handling closed it almost immediately
- * and occasionally mispositioned it). A native select always opens, can't be
- * closed by a stray blur, and — styled to the same cream/sage look — is
- * indistinguishable from the custom one. This is the right trade-off for a
- * tiny, frequent control: reliability over custom chrome.
+ * We started with a Radix Select but it fought the popup environment (the
+ * portal + blur handling closed it ~200ms after opening). A native select
+ * always opens. Here it renders as a tappable pill (team name + chevron) so
+ * it reads as a real control rather than a bare dropdown.
  */
 export function TeamSelect({
   value,
