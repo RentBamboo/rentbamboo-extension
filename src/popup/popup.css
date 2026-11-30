@@ -129,20 +129,8 @@ html, body {
   white-space: nowrap;
 }
 .rb-team-switch {
-  font-size: 11px;
-  font-family: inherit;
-  color: var(--rb-muted-2);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  max-width: 90px;
-}
-
-/* Radix-based team select (shadcn-style) */
-.rb-select-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   font-size: 11px;
   font-style: italic;
   font-family: inherit;
@@ -152,102 +140,35 @@ html, body {
   padding: 4px 6px;
   border-radius: 8px;
   cursor: pointer;
-  width: 132px; /* fixed so the popper anchors to a stable size */
+  width: 132px;
   flex: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%238b887c'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  padding-right: 18px;
   transition: color 150ms ease-out, background 150ms ease-out;
 }
-.rb-select-trigger:hover {
+.rb-team-switch:hover {
   color: var(--rb-sage-dark);
-  background: var(--rb-sage-wash);
+  background-color: var(--rb-sage-wash);
 }
-.rb-select-trigger[data-state="open"] {
-  color: var(--rb-sage-dark);
-  background: var(--rb-sage-wash);
+.rb-team-switch:focus-visible {
+  outline: 2px solid var(--rb-sage);
+  outline-offset: 2px;
 }
-.rb-select-chevron {
-  font-size: 9px;
-  flex: none;
-  transition: transform 180ms var(--rb-ease-out);
-}
-.rb-select-trigger[data-state="open"] .rb-select-chevron {
-  transform: rotate(180deg);
-}
-.rb-select-content {
-  background: #fff;
-  border: 1px solid var(--rb-hairline);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(4, 60, 44, 0.14);
-  min-width: 190px;
-  width: max-content;
-  max-width: 280px;
-  overflow: hidden;
-  z-index: 9999;
-  animation: rb-select-in 160ms var(--rb-ease-out);
-}
-@keyframes rb-select-in {
-  from { opacity: 0; transform: scale(0.97) translateY(-3px); }
-  to { opacity: 1; transform: none; }
-}
-.rb-select-viewport {
-  padding: 5px;
-  max-height: 260px;
-  overflow-y: auto;
-  scrollbar-width: none; /* Firefox */
-}
-.rb-select-viewport::-webkit-scrollbar {
-  display: none; /* Chrome — hidden scrollbar, still scrollable */
-}
-.rb-select-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  font-size: 12.5px;
+.rb-team-switch option {
+  font-size: 12px;
+  font-style: normal;
   color: var(--rb-ink);
-  cursor: pointer;
-  outline: none;
-  user-select: none;
+  background: #fff;
 }
-.rb-select-item[data-highlighted] {
-  background: var(--rb-sage-wash);
-  color: var(--rb-sage-dark);
-}
-.rb-select-logo {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  overflow: hidden;
-  flex: none;
-  display: grid;
-  place-items: center;
-  background: var(--rb-sage-wash);
-}
-.rb-select-logo img { width: 100%; height: 100%; object-fit: cover; }
-.rb-select-initial {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--rb-sage-dark);
-}
-.rb-select-item .rb-select-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rb-select-check {
-  color: var(--rb-sage-dark);
-  font-size: 11px;
-  flex: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .rb-select-content { animation: none; }
-  .rb-select-chevron { transition: none; }
-}
+
+
 .rb-team-meta {
   font-size: 11px;
   font-style: italic;

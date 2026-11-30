@@ -1,58 +1,34 @@
 /**
- * A shadcn-style Select built on @radix-ui/react-select, styled to the
- * Editorial design tokens. The native <select> truncated long team names and
- * rendered the OS dropdown; this gives a proper styled menu with keyboard
- * navigation and a checkmark, matching the extension's look.
+ * Team switcher — a native <select> styled to the Editorial tokens.
+ *
+ * We started with a Radix Select, but it fought the extension popup
+ * environment (the portal + blur/focus handling closed it almost immediately
+ * and occasionally mispositioned it). A native select always opens, can't be
+ * closed by a stray blur, and — styled to the same cream/sage look — is
+ * indistinguishable from the custom one. This is the right trade-off for a
+ * tiny, frequent control: reliability over custom chrome.
  */
-import * as Select from "@radix-ui/react-select";
-
 export function TeamSelect({
   value,
   onValueChange,
-  placeholder,
   options,
 }: {
   value: string;
   onValueChange: (v: string) => void;
-  placeholder?: string;
   options: { value: string; label: string; logo?: string | null }[];
 }) {
   return (
-    <Select.Root value={value} onValueChange={onValueChange}>
-      <Select.Trigger className="rb-select-trigger" aria-label="Switch team">
-        <Select.Value placeholder={placeholder}>
-          {options.find((o) => o.value === value)?.label ?? placeholder ?? ""}
-        </Select.Value>
-        <Select.Icon className="rb-select-chevron" aria-hidden>
-          ▾
-        </Select.Icon>
-      </Select.Trigger>
-      <Select.Portal>
-        <Select.Content
-          className="rb-select-content"
-          position="popper"
-          sideOffset={6}
-          align="start"
-        >
-          <Select.Viewport className="rb-select-viewport">
-            {options.map((opt) => (
-              <Select.Item key={opt.value} value={opt.value} className="rb-select-item">
-                <span className="rb-select-logo">
-                  {opt.logo ? (
-                    <img src={opt.logo} alt="" />
-                  ) : (
-                    <span className="rb-select-initial">{(opt.label || "?").charAt(0).toUpperCase()}</span>
-                  )}
-                </span>
-                <Select.ItemText className="rb-select-label">{opt.label}</Select.ItemText>
-                <Select.ItemIndicator className="rb-select-check" aria-hidden>
-                  ✓
-                </Select.ItemIndicator>
-              </Select.Item>
-            ))}
-          </Select.Viewport>
-        </Select.Content>
-      </Select.Portal>
-    </Select.Root>
+    <select
+      className="rb-team-switch"
+      aria-label="Switch team"
+      value={value}
+      onChange={(e) => onValueChange(e.target.value)}
+    >
+      {options.map((opt) => (
+        <option key={opt.value} value={opt.value}>
+          {opt.label}
+        </option>
+      ))}
+    </select>
   );
 }
