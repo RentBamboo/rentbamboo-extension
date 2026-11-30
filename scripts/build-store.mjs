@@ -31,8 +31,10 @@ function run(cmd, args, opts = {}) {
   }
 }
 
-// 1. Build
-run("npm", ["run", "build"], { cwd: root });
+// 1. Build (minified, no sourcemaps — the store package ships no readable
+//    source; all trust decisions are server-side, so nothing sensitive exists
+//    in the client anyway)
+run("npm", ["run", "build"], { cwd: root, env: { ...process.env, STORE_BUILD: "1" } });
 
 // 2. Strip dev-only localhost matches from the built manifest
 const manifestPath = resolve(distDir, "manifest.json");

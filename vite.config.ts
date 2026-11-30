@@ -33,8 +33,14 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    sourcemap: true,
+    // Dev builds keep readable source + sourcemaps for debugging; the store
+    // build (STORE_BUILD=1, set by scripts/build-store.mjs) minifies and
+    // ships NO sourcemaps — the shipped package must not carry readable
+    // source. (Obfuscation beyond minification is impossible for MV3 and
+    // harms CWS review; the extension holds no secrets anyway — all trust
+    // decisions live server-side.)
+    sourcemap: process.env.STORE_BUILD === "1" ? false : true,
     target: process.env.TARGET_BROWSER === "firefox" ? "firefox115" : "chrome114",
-    minify: false,
+    minify: process.env.STORE_BUILD === "1" ? "esbuild" : false,
   },
 });

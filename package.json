@@ -1,6 +1,6 @@
 {
   "name": "rentbamboo-fb-extension",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "description": "RentBamboo Facebook Marketplace Chrome extension (MV3). Assisted publish: fills the FB rental composer and stops at Publish.",
   "scripts": {

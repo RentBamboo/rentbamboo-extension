@@ -53,6 +53,7 @@ export function Popup() {
   const [bridgeInfo, setBridgeInfo] = useState<string>("");
   const [fbInfo, setFbInfo] = useState<string>("");
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
+  const [needsRbTab, setNeedsRbTab] = useState(false);
 
   const activeGroup = groups.find((g) => g.teamId === activeTeamId) ?? groups[0] ?? null;
   const currentTeamId = activeGroup?.teamId ?? null;
@@ -60,18 +61,23 @@ export function Popup() {
   const load = async () => {
     setLoading(true);
     setError(null);
+    setNeedsRbTab(false);
     try {
       const res = (await chrome.runtime.sendMessage({ type: "rb-todo" })) as ApiResult<{
         groups: TodoGroup[];
       }>;
       if (!res || !res.ok) {
-        setError(
-          res?.reason === "no-rb-tab"
-            ? "Open RentBamboo in a tab first, then refresh."
-            : res?.reason
+        if (res?.reason === "no-rb-tab") {
+          // First-run moment: no RentBamboo tab is open yet. Not an error —
+          // a friendly setup step.
+          setNeedsRbTab(true);
+        } else {
+          setError(
+            res?.reason
               ? `Couldn't load your queue (${res.status}). Try again.`
               : "Couldn't load your queue. Are you signed into RentBamboo?",
-        );
+          );
+        }
       } else {
         const g = res.data?.groups ?? [];
         setGroups(g);
@@ -89,7 +95,12 @@ export function Popup() {
 
   const openRb = async () => {
     await chrome.runtime.sendMessage({ type: "open-rb" });
-    setStatus("Opening RentBamboo… sign in there if needed, then refresh.");
+    setStatus("Opening RentBamboo… sign in there if needed, then this refreshes.");
+    // Give the tab a moment to load and the bridge to inject, then reload.
+    setTimeout(() => {
+      void load();
+      void checkBridge();
+    }, 2500);
   };
 
   const checkBridge = async () => {
@@ -107,7 +118,7 @@ export function Popup() {
       setBridgeInfo(
         ready.length
           ? `Bridge: OK (${ready.length} RentBamboo tab${ready.length === 1 ? "" : "s"})`
-          : "Bridge: not loaded",
+          : "Bridge: waiting for a RentBamboo tab",
       );
     } catch {
       setBridgeInfo("Bridge check failed");
@@ -233,6 +244,19 @@ export function Popup() {
         </div>
       )}
 
+      {!loading && needsRbTab && !error && (
+        <div className="rb-empty-state">
+          <span className="rb-empty-icon">🌿</span>
+          <p className="rb-empty-title">Connect to RentBamboo</p>
+          <p className="rb-empty-copy">
+            Open RentBamboo in a tab and sign in — then your listings show up here automatically.
+          </p>
+          <button className="rb-btn" onClick={openRb} style={{ marginTop: 10 }}>
+            Open RentBamboo
+          </button>
+        </div>
+      )}
+
       {!loading && error && (
         <>
           <p className="rb-status rb-error">{error}</p>
@@ -242,7 +266,7 @@ export function Popup() {
         </>
       )}
 
-      {!loading && !error && activeGroup && (
+      {!loading && !error && !needsRbTab && activeGroup && (
         <>
           {/* Team selector — one team at a time, image + name */}
           <div className="rb-team-select">
@@ -332,7 +356,7 @@ export function Popup() {
         </>
       )}
 
-      {!loading && !error && !activeGroup && (
+      {!loading && !error && !needsRbTab && !activeGroup && (
         <div className="rb-empty-state">
           <span className="rb-empty-icon">🏡</span>
           <p className="rb-empty-title">All caught up</p>
@@ -356,7 +380,7 @@ export function Popup() {
             Use local RentBamboo
           </label>
           <div className="rb-meta">
-            <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : "bad"}>{bridgeInfo}</span>
+            <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : ""}>{bridgeInfo}</span>
             <span>{fbInfo}</span>
           </div>
           <button className="rb-refresh" onClick={load}>
