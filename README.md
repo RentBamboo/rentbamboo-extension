@@ -14,29 +14,32 @@ Chrome MV3 extension (Vite + React + TypeScript) that auto-fills Facebook Market
 
 1. Deploy rentbamboo-com as usual.
 2. Set `FB_EXTENSION_ENABLED=true` in the prod environment.
-3. **Cutover note:** pause the old Go worker (Fly app `rentbamboo-fb-worker`) before flipping the flag, so it can't claim rows the extension should post.
+3. **Cutover note:** the old Go worker (Fly app `rentbamboo-fb-worker`) must be scaled to 0 before flipping the flag, so it can't claim rows the extension should post.
 
-## Release to the Chrome Web Store
+## Release an update / bug fix
+
+Extension updates are GitHub Releases — **no website deploy needed**:
 
 1. Bump `version` in `package.json`.
-2. `npm run build:store` — builds and zips `dist/` into `releases/`.
-3. Upload the zip at the Chrome Web Store developer dashboard (as an update, or a new unlisted item).
-4. Submit for review.
+2. `npm run build:store` — builds the minified store zip into `releases/`.
+3. `npm run release` — creates the GitHub release and attaches the zip.
+4. Users re-download from the stable link below (until the Chrome Web Store listing is live and auto-updates take over):
 
-## Update / bug-fix flow
+```
+https://github.com/RentBamboo/rentbamboo-fb-extension/releases/latest/download/rentbamboo-fb-extension.zip
+```
 
-Same 4 steps as above. After the update ships, tell users to reload the extension.
+For the Chrome Web Store: upload the same zip at the CWS developer dashboard and submit for review.
 
 ## Troubleshooting
 
 - Reload the extension (`chrome://extensions` → reload), then hard-reload any open RentBamboo/Facebook tabs.
 - Check the popup's **Developer** panel: it shows the live log, and **Send log to RB** sends entries to RentBamboo.
 - Common errors:
-  - *Bridge not loaded* — the rb-bridge script isn't running on the RentBamboo tab; reload that tab.
+  - *Connect to RentBamboo* — no RentBamboo tab is open; click the button, sign in, done.
   - *Wrong FB account* — signed into a Facebook account that isn't the posting member; switch accounts.
   - *Handoff failed* — the listing couldn't be handed to the FB composer; reload and retry.
 
-## Before first submission
+## Before first CWS submission
 
-- Replace the placeholder icons in `public/icons/`.
 - Fill the Chrome Web Store listing (name, description, permission justifications, privacy). See [STORE-NOTES.md](STORE-NOTES.md).

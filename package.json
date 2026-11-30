@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:store": "node scripts/build-store.mjs",
+    "release": "node scripts/release.mjs",
     "watch": "vite build --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
