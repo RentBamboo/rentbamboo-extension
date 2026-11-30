@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FbJob } from "../shared/types";
 import { TeamSelect } from "./ui/team-select";
+import { PropertyLinksSection } from "./PropertyLinks";
 import "./popup.css";
 
 interface TodoRow {
@@ -296,8 +297,17 @@ export function Popup() {
 
       {!loading && !error && !needsRbTab && activeGroup && (
         <>
-          {/* Team selector — one team at a time, image + name */}
-          <div className="rb-team-select">
+          <div className="rb-section">
+            <div className="rb-section-label">
+              <span className="rb-section-bar" />
+              <span className="rb-section-txt">Marketplace posting</span>
+              <span className="rb-section-count">
+                {activeGroup.rows.length} due
+              </span>
+            </div>
+
+            {/* Team selector — one team at a time, image + name */}
+            <div className="rb-team-select">
             <span className="rb-team-avatar">
               {activeGroup.teamLogo ? (
                 <img src={activeGroup.teamLogo} alt="" />
@@ -381,6 +391,11 @@ export function Popup() {
               ))}
             </div>
           )}
+          </div>
+
+          <div className="rb-divider" />
+
+          <PropertyLinksSection teamId={currentTeamId ?? ""} teamName={activeGroup.teamName} />
         </>
       )}
 

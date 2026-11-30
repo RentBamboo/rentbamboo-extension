@@ -167,6 +167,12 @@ export async function getTodo() {
   return rb<unknown>("/api/marketplace/extension/todo");
 }
 
+export async function getPropertyLinks(teamId: string) {
+  return rb<unknown>(
+    `/api/teams/properties/insert-links?teamId=${encodeURIComponent(teamId)}&includePhotos=1`,
+  );
+}
+
 export async function claim(listingId: string, fbUserId: string) {
   const r = await rb<unknown>("/api/marketplace/extension/claim", {
     method: "POST",
@@ -246,6 +252,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     report?: FillReport;
     tabId?: number;
     base?: string;
+    teamId?: string;
     outcome?: Record<string, unknown>;
     level?: LogLevel;
     event?: string;
@@ -267,6 +274,11 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 
   if (m?.type === "rb-todo") {
     getTodo().then((r) => sendResponse(r));
+    return true;
+  }
+
+  if (m?.type === "rb-property-links" && typeof m.teamId === "string") {
+    getPropertyLinks(m.teamId).then((r) => sendResponse(r));
     return true;
   }
 

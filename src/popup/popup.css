@@ -517,3 +517,139 @@ html, body {
   .rb-status { animation: none; }
   .rb-skeleton .sk-line { animation: none; }
 }
+
+/* ── Section system (Spacious) ── */
+.rb-section { margin-bottom: 4px; }
+.rb-section-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 2px 10px;
+}
+.rb-section-bar {
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--rb-sage);
+}
+.rb-section-txt {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rb-muted-2);
+  font-weight: 600;
+}
+.rb-section-count {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-style: italic;
+  color: var(--rb-muted);
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.rb-divider {
+  height: 1px;
+  background: var(--rb-hairline);
+  margin: 6px 0;
+}
+
+/* ── Quick links accordion ── */
+.rb-acc {
+  background: var(--rb-card);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 14px;
+  margin-bottom: 8px;
+  overflow: hidden;
+  box-shadow: var(--rb-shadow);
+}
+.rb-acc-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease-out;
+}
+.rb-acc-head:hover { background: var(--rb-surface); }
+.rb-acc-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--rb-sage-wash);
+  border: 1px solid var(--rb-hairline);
+}
+.rb-acc-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.rb-acc-initial {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--rb-sage-dark);
+}
+.rb-acc-meta { flex: 1; min-width: 0; }
+.rb-acc-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--rb-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.rb-acc-chev {
+  font-size: 14px;
+  color: var(--rb-muted-2);
+  transition: transform 180ms var(--rb-ease-out);
+}
+.rb-acc-open .rb-acc-chev { transform: rotate(90deg); }
+.rb-acc-body {
+  display: none;
+  padding: 2px 14px 14px 74px;
+}
+.rb-acc-open .rb-acc-body {
+  display: block;
+  animation: rb-fade-in 200ms var(--rb-ease-out);
+}
+.rb-lnk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--rb-ink);
+  background: var(--rb-surface);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  cursor: pointer;
+  transition: border-color 150ms ease-out, transform 150ms ease-out;
+}
+.rb-lnk:hover { border-color: var(--rb-sage); }
+.rb-lnk:active { transform: scale(0.98); }
+.rb-lnk-label { font-weight: 600; }
+.rb-lnk-ca {
+  font-size: 10.5px;
+  font-style: italic;
+  color: var(--rb-sage-dark);
+  white-space: nowrap;
+}
+.rb-lnk-muted {
+  opacity: 0.5;
+  cursor: default;
+}
+.rb-lnk-muted .rb-lnk-ca { color: var(--rb-muted); }
+@media (prefers-reduced-motion: reduce) {
+  .rb-acc-chev { transition: none; }
+  .rb-acc-open .rb-acc-body { animation: none; }
+}

@@ -33,6 +33,18 @@ export interface FbJob {
   fbListingUrl?: string | null;
 }
 
+/** A property link row for the Quick links section (from insert-links). */
+export interface PropertyLink {
+  id: string;
+  propertyName: string;
+  customScheduleUrl?: string | null;
+  applicationUrl?: string | null;
+  virtualTourUrl?: string | null;
+  videos?: Array<{ id?: string | null; title?: string | null; url?: string | null }>;
+  status?: string | null;
+  photo?: string | null;
+}
+
 /** The report the MAIN-world driver posts back after a fill. */
 export interface FillReport {
   version: string;
