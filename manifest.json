@@ -4,7 +4,8 @@
   "description": "Post your RentBamboo listings to Facebook Marketplace. Fills the rental composer for you; you review and click Publish.",
   "permissions": ["cookies", "storage", "tabs", "alarms", "scripting"],
   "host_permissions": [
-    "https://app.rentbamboo.com/*",
+    "https://rentbamboo.com/*",
+    "https://www.rentbamboo.com/*",
     "http://localhost/*",
     "https://www.facebook.com/*",
     "https://facebook.com/*",
@@ -24,7 +25,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://localhost/*", "https://app.rentbamboo.com/*"],
+      "matches": ["http://localhost/*", "https://rentbamboo.com/*", "https://www.rentbamboo.com/*"],
       "js": ["src/content/rb-bridge.ts"],
       "run_at": "document_idle"
     },

@@ -19,7 +19,7 @@ Post your RentBamboo rental listings to Facebook Marketplace in one click. The e
 ## Host permissions
 
 - `facebook.com` domains — fill the rental composer on the member's own logged-in session.
-- `app.rentbamboo.com` — read the member's posting queue.
+- `rentbamboo.com` — read the member's posting queue.
 - `utfs.io` — download listing photos.
 
 ## Privacy disclosure

@@ -7,7 +7,7 @@
 import type { FbJob, FillReport } from "../shared/types";
 import { clearLog, log, sendLogToRb, setRbClient, type LogLevel } from "./log";
 
-const RB_BASE_DEFAULT = "https://app.rentbamboo.com";
+const RB_BASE_DEFAULT = "https://rentbamboo.com";
 
 async function getRbBase(): Promise<string> {
   const r = await chrome.storage.local.get("rbBase");
@@ -89,8 +89,19 @@ setRbClient(rb);
 async function findRbTabs(base: string): Promise<chrome.tabs.Tab[]> {
   const tabs = await chrome.tabs.query({});
   return tabs
-    .filter((t) => t.id != null && (t.url ?? "").startsWith(base))
+    .filter((t) => t.id != null && isRbUrl(t.url ?? "", base))
     .sort((a, b) => Number(b.active) - Number(a.active));
+}
+
+/** rentbamboo.com and www.rentbamboo.com are the same app. */
+function isRbUrl(url: string, base: string): boolean {
+  try {
+    const u = new URL(url);
+    const b = new URL(base);
+    return u.hostname === b.hostname || u.hostname === `www.${b.hostname}`;
+  } catch {
+    return url.startsWith(base);
+  }
 }
 
 /**

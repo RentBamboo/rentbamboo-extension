@@ -27,7 +27,7 @@ interface TodoGroup {
 }
 
 const LOCAL_BASE = "http://localhost:3000";
-const PROD_BASE = "https://app.rentbamboo.com";
+const PROD_BASE = "https://rentbamboo.com";
 
 interface ApiResult<T> {
   ok: boolean;
