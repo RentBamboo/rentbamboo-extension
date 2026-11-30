@@ -38,13 +38,14 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
     for (const tab of tabs) {
       try {
         await ensureRbBridge(tab.id!);
-        const res = (await chrome.tabs.sendMessage(tab.id!, {
-          type: "rb-fetch",
-          url,
-          init: init ? { method: init.method, body: init.body } : undefined,
-        })) as
-          | { ok: boolean; status: number; body: unknown; error?: string }
-          | undefined;
+        const res = await sendTabMessage<{ ok: boolean; status: number; body: unknown; error?: string }>(
+          tab.id!,
+          {
+            type: "rb-fetch",
+            url,
+            init: init ? { method: init.method, body: init.body } : undefined,
+          },
+        );
         if (!res) {
           lastError = `tab ${tab.id} (${tab.url}) answered but bridge missing`;
           continue;
@@ -87,7 +88,7 @@ setRbClient(rb);
 
 /** Find open tabs on the given RB origin (no match-pattern port quirks). */
 async function findRbTabs(base: string): Promise<chrome.tabs.Tab[]> {
-  const tabs = await chrome.tabs.query({});
+  const tabs = await withTimeout(chrome.tabs.query({}), 5000);
   return tabs
     .filter((t) => t.id != null && isRbUrl(t.url ?? "", base))
     .sort((a, b) => Number(b.active) - Number(a.active));
@@ -105,6 +106,32 @@ function isRbUrl(url: string, base: string): boolean {
 }
 
 /**
+ * Race a chrome API promise against a timeout. Chrome's tab messaging /
+ * scripting promises can hang forever on a tab that is mid-navigation or
+ * discarded — without this, the SW stalls and the popup freezes on its
+ * loading skeleton.
+ */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+function sendTabMessage<T>(tabId: number, msg: unknown, timeoutMs = 5000): Promise<T | undefined> {
+  return withTimeout(chrome.tabs.sendMessage(tabId, msg) as Promise<T | undefined>, timeoutMs);
+}
+
+/**
  * Ensure the RB bridge content script is present in the tab. Content scripts
  * only inject on page load, so an already-open RB tab can be missing the
  * bridge after an extension reload — which is the "Receiving end does not
@@ -113,18 +140,19 @@ function isRbUrl(url: string, base: string): boolean {
  */
 async function ensureRbBridge(tabId: number): Promise<void> {
   try {
-    const res = (await chrome.tabs.sendMessage(tabId, { type: "ping" })) as
-      | { ok?: boolean }
-      | undefined;
+    const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: "ping" });
     if (res?.ok === true) return; // already there
   } catch {
     // fall through to inject
   }
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ["src/content/rb-bridge.js"],
-    });
+    await withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId },
+        files: ["src/content/rb-bridge.js"],
+      }),
+      4000,
+    );
   } catch {
     // The tab may not be an RB page or may be mid-navigation; the caller
     // surfaces a clean error.
@@ -255,9 +283,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
         for (const t of tabs) {
           await ensureRbBridge(t.id!);
           try {
-            const res = (await chrome.tabs.sendMessage(t.id!, { type: "ping" })) as
-              | { ok?: boolean }
-              | undefined;
+            const res = await sendTabMessage<{ ok?: boolean }>(t.id!, { type: "ping" });
             results.push({ tabId: t.id!, url: t.url ?? "", bridge: res?.ok === true });
           } catch {
             results.push({ tabId: t.id!, url: t.url ?? "", bridge: false });
@@ -375,9 +401,10 @@ async function handleStartJob(
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
   }
   try {
-    const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job: fillJob })) as
-      | { ok?: boolean; delivered?: boolean }
-      | undefined;
+    const res = await sendTabMessage<{ ok?: boolean; delivered?: boolean }>(tabId, {
+      type: "start-job",
+      job: fillJob,
+    });
     await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
       listingId: job.listingId,
       tabId,
@@ -438,9 +465,10 @@ async function handlePostListing(row: {
     return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
   }
   try {
-    const res = (await chrome.tabs.sendMessage(tabId, { type: "start-job", job })) as
-      | { ok?: boolean; delivered?: boolean }
-      | undefined;
+    const res = await sendTabMessage<{ ok?: boolean; delivered?: boolean }>(tabId, {
+      type: "start-job",
+      job,
+    });
     await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
       listingId: row.listingId,
       tabId,
@@ -491,9 +519,7 @@ async function waitForBridge(
     try {
       const tab = await chrome.tabs.get(tabId);
       url = tab.url ?? "";
-      const res = (await chrome.tabs.sendMessage(tabId, { type: "ping" })) as
-        | { ok?: boolean }
-        | undefined;
+      const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: "ping" });
       if (res?.ok === true) return { ok: true, url, error: "" };
     } catch (e) {
       lastError = (e as Error).message;

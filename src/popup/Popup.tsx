@@ -43,6 +43,28 @@ interface LogEntry {
   attrs: Record<string, unknown>;
 }
 
+/**
+ * Every popup → service-worker message races a timeout so a hung SW (or a
+ * hung tab the SW is waiting on) can never freeze the popup on the loading
+ * skeleton. Returns null on timeout.
+ */
+function send<T>(msg: unknown, timeoutMs = 8000): Promise<T | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: T | null) => {
+      if (!done) {
+        done = true;
+        resolve(v);
+      }
+    };
+    chrome.runtime.sendMessage(msg).then(
+      (r) => finish(r as T),
+      () => finish(null),
+    );
+    setTimeout(() => finish(null), timeoutMs);
+  });
+}
+
 export function Popup() {
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
@@ -63,10 +85,12 @@ export function Popup() {
     setError(null);
     setNeedsRbTab(false);
     try {
-      const res = (await chrome.runtime.sendMessage({ type: "rb-todo" })) as ApiResult<{
-        groups: TodoGroup[];
-      }>;
-      if (!res || !res.ok) {
+      const res = await send<ApiResult<{ groups: TodoGroup[] }>>({ type: "rb-todo" });
+      if (!res) {
+        setError("Taking too long to reach RentBamboo — reload the extension and try again.");
+        return;
+      }
+      if (!res.ok) {
         if (res?.reason === "no-rb-tab") {
           // First-run moment: no RentBamboo tab is open yet. Not an error —
           // a friendly setup step.
@@ -94,7 +118,7 @@ export function Popup() {
   };
 
   const openRb = async () => {
-    await chrome.runtime.sendMessage({ type: "open-rb" });
+    await send({ type: "open-rb" });
     setStatus("Opening RentBamboo… sign in there if needed, then this refreshes.");
     // Give the tab a moment to load and the bridge to inject, then reload.
     setTimeout(() => {
@@ -105,11 +129,11 @@ export function Popup() {
 
   const checkBridge = async () => {
     try {
-      const res = (await chrome.runtime.sendMessage({ type: "ping-bridge" })) as {
+      const res = await send<{
         ok: boolean;
         base?: string;
         tabs?: { tabId: number; url: string; bridge: boolean }[];
-      };
+      }>({ type: "ping-bridge" });
       if (!res || !res.ok) {
         setBridgeInfo("Bridge check failed");
         return;
@@ -127,7 +151,7 @@ export function Popup() {
 
   const checkFb = async () => {
     try {
-      const id = (await chrome.runtime.sendMessage({ type: "get-fb-user-id" })) as string | null;
+      const id = await send<string | null>({ type: "get-fb-user-id" });
       setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
     } catch {
       setFbInfo("Facebook check failed");
@@ -146,7 +170,7 @@ export function Popup() {
 
   const clearLog = async () => {
     try {
-      await chrome.runtime.sendMessage({ type: "log-clear" });
+      await send({ type: "log-clear" });
     } catch {
       // fall through to reload
     }
@@ -155,9 +179,9 @@ export function Popup() {
 
   const sendLog = async () => {
     try {
-      const res = (await chrome.runtime.sendMessage({ type: "log-send" })) as
-        | { ok?: boolean; sent?: number; failed?: number; reason?: string }
-        | undefined;
+      const res = await send<{ ok?: boolean; sent?: number; failed?: number; reason?: string } | undefined>(
+        { type: "log-send" },
+      );
       setStatus(
         res?.ok
           ? `Log sent to RentBamboo (${res.sent ?? 0} entries).`
@@ -172,7 +196,7 @@ export function Popup() {
   useEffect(() => {
     const init = async () => {
       try {
-        const base = (await chrome.runtime.sendMessage({ type: "get-rb-base" })) as string;
+        const base = await send<string>({ type: "get-rb-base" });
         setRbBase(base || PROD_BASE);
         await checkBridge();
         await checkFb();
@@ -188,7 +212,7 @@ export function Popup() {
 
   const toggleLocal = async (on: boolean) => {
     const base = on ? LOCAL_BASE : PROD_BASE;
-    await chrome.runtime.sendMessage({ type: "set-rb-base", base });
+    await send({ type: "set-rb-base", base });
     setRbBase(base);
     await load();
   };
@@ -196,7 +220,13 @@ export function Popup() {
   const post = async (row: TodoRow) => {
     setStatus(`Posting “${row.title}”…`);
     try {
-      const res = (await chrome.runtime.sendMessage({
+      const res = await send<{
+        ok: boolean;
+        reason?: string;
+        delivered?: boolean;
+        tabUrl?: string;
+        lastError?: string;
+      } | undefined>({
         type: "post-listing",
         row: {
           listingId: row.listingId,
@@ -205,9 +235,7 @@ export function Popup() {
           fbItemId: row.fbItemId,
           fbListingUrl: row.fbListingUrl,
         },
-      })) as
-        | { ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }
-        | undefined;
+      });
       if (!res) {
         setError("The extension didn't respond — reload it and retry.");
       } else if (!res.ok) {
