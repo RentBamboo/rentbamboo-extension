@@ -30,9 +30,9 @@ export function TeamSelect({
       <Select.Portal>
         <Select.Content
           className="rb-select-content"
-          position="item-aligned"
+          position="popper"
           sideOffset={6}
-          align="end"
+          align="start"
         >
           <Select.Viewport className="rb-select-viewport">
             {options.map((opt) => (
