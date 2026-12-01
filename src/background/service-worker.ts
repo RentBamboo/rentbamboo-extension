@@ -277,6 +277,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
       payload: FbJob["payload"];
       fbItemId?: string | null;
       fbListingUrl?: string | null;
+      autoPublish?: boolean;
     };
   } | null;
 
@@ -454,6 +455,7 @@ async function handlePostListing(row: {
   payload: FbJob["payload"];
   fbItemId?: string | null;
   fbListingUrl?: string | null;
+  autoPublish?: boolean;
 }): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
   const fbUserId = await getFbUserId();
   if (!fbUserId) {
@@ -477,6 +479,9 @@ async function handlePostListing(row: {
     fbItemId: row.fbItemId,
     fbListingUrl: row.fbListingUrl,
   };
+  // Thread the opt-in flag through to the driver; the popup passes nothing for
+  // now, so the assisted-publish path stays `autoPublish: false`.
+  job.autoPublish = row.autoPublish === true;
 
   const wait = await waitForBridge(tabId);
   await log(wait.ok ? "info" : "warn", "bridge-wait", {
@@ -735,6 +740,92 @@ async function retryOrphanedRelease(): Promise<void> {
   }
 }
 
+/* ── Auto-publish alarm loop ───────────────────────────────────── */
+
+/** The shape of one row inside a `/extension/todo` group (backend-sorted oldest-first). */
+interface TodoRow {
+  listingId: string;
+  action: "create" | "edit" | "remove";
+  payload: FbJob["payload"];
+  fbItemId?: string | null;
+  fbListingUrl?: string | null;
+  scheduledAt?: string | null;
+}
+
+/** The shape of one group inside a `/extension/todo` response. */
+interface TodoGroup {
+  teamId: string;
+  autoPublish?: boolean;
+  rows?: TodoRow[];
+}
+
+/** Guards overlapping alarm ticks (1-min period vs. a slow fill). */
+let autoPublishInFlight = false;
+
+/**
+ * The opt-in auto-publish loop: for every team whose account has
+ * `autoPublish === true`, claim the oldest due `create` row and hand it to the
+ * same claim → fill → publish path the popup uses. Creates only — edits and
+ * removals stay human-assisted. Any missing precondition (a job already
+ * active, FB signed out, no RB tab) is a quiet no-op, not an error.
+ */
+export async function runAutoPublish(): Promise<void> {
+  if (autoPublishInFlight) return;
+  autoPublishInFlight = true;
+  try {
+    const active = await getActive();
+    if (active) {
+      await log("info", "auto-publish", { skipped: "active-job" });
+      return;
+    }
+    const fbUserId = await getFbUserId();
+    if (!fbUserId) {
+      await log("warn", "auto-publish/precondition", {
+        reason: "not signed into Facebook",
+      });
+      return;
+    }
+    const todoRes = await getTodo();
+    if (!todoRes.ok) {
+      await log("warn", "auto-publish/precondition", {
+        reason: todoRes.reason ?? `todo failed (${todoRes.status})`,
+      });
+      return;
+    }
+    const data = todoRes.data as { groups?: TodoGroup[] } | null;
+    const groups = data?.groups ?? [];
+    let claimed = 0;
+    for (const group of groups) {
+      if (group.autoPublish !== true) continue;
+      const createRows = (group.rows ?? [])
+        .filter((r) => r.action === "create")
+        .sort((a, b) => (a.scheduledAt ?? "").localeCompare(b.scheduledAt ?? ""));
+      const row = createRows[0];
+      if (!row) continue;
+      const res = await handlePostListing({ ...row, autoPublish: true });
+      if (res.ok) {
+        // One job at a time: `handlePostListing` just claimed a row and set
+        // `activeJob`. Claiming a second team in this tick would clobber the
+        // active job and drop its fill/publish outcome — stop here and let the
+        // next alarm tick pick up the next team.
+        claimed += 1;
+        break;
+      }
+      await log("warn", "auto-publish", {
+        listingId: row.listingId,
+        reason: res.reason ?? "claim failed",
+      });
+    }
+    await log("info", "auto-publish", { claimed });
+  } catch (e) {
+    await log("error", "auto-publish", {
+      reason: e instanceof Error ? e.message : String(e),
+    });
+  } finally {
+    autoPublishInFlight = false;
+  }
+}
+
 /* ── Tab lifecycle: release a job when its tab closes ──────────── */
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -756,11 +847,15 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.alarms.create("claim-ttl", { periodInMinutes: 1 });
 chrome.alarms.create("retry-outcomes", { periodInMinutes: 2 });
 chrome.alarms.create("heartbeat", { periodInMinutes: 1 });
+chrome.alarms.create("auto-publish", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
     try {
       if (alarm.name === "heartbeat") {
         await sendHeartbeat();
+      }
+      if (alarm.name === "auto-publish") {
+        await runAutoPublish();
       }
       if (alarm.name === "claim-ttl") {
         const active = await getActive();

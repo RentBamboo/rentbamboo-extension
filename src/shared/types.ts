@@ -31,6 +31,11 @@ export interface FbJob {
   /** For edit: the existing FB item id + URL. */
   fbItemId?: string | null;
   fbListingUrl?: string | null;
+  /**
+   * Opt-in auto-publish: when true, the driver clicks Publish after filling
+   * (creates only, from the alarm loop). Absent/false = assisted publish.
+   */
+  autoPublish?: boolean;
 }
 
 /** A property link row for the Quick links section (from insert-links). */

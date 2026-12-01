@@ -579,3 +579,11 @@ html, body {
   .rb-acc-chev { transition: none; }
   .rb-acc-open .rb-acc-body { animation: none; }
 }
+.rb-section-next {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--rb-muted);
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}

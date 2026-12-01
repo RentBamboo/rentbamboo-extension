@@ -154,10 +154,29 @@ async function clickNextAndDetect(report: FillReport) {
   }
 }
 
-export async function runFill(payload: FbPayload): Promise<FillReport> {
+/**
+ * Find the Publish button (the same selector `detectOutcome()` uses) and click
+ * it, unless it's `aria-disabled`. Auto-publish mode only — the assisted path
+ * never calls this.
+ */
+function clickPublish(): boolean {
+  const btn = Array.from(document.querySelectorAll<HTMLElement>('[role="button"],button')).find(
+    (b) => /publish/i.test(b.textContent || ""),
+  );
+  if (!btn || btn.getAttribute("aria-disabled") === "true") return false;
+  btn.click();
+  return true;
+}
+
+export async function runFill(payload: FbPayload, autoPublish = false): Promise<FillReport> {
   const report = makeReport();
   await fillCreate(payload, report);
   await clickNextAndDetect(report);
+  if (autoPublish && report.step2.publishFound) {
+    status("filling", "Auto-publish: clicking Publish…");
+    clickPublish();
+    watchPublishOutcome();
+  }
   return report;
 }
 
@@ -176,8 +195,20 @@ function watchPublishOutcome(timeoutMs = 20 * 60_000) {
   const startedAt = Date.now();
   const timer = setInterval(() => {
     const href = location.href;
-    const duplicateText = /this looks like a duplicate/i.test(document.body.innerText || "");
+    const bodyText = document.body.innerText || "";
+    const duplicateText = /this looks like a duplicate/i.test(bodyText);
 
+    // Identity wall: FB demands a confirm/verify/upload step before it will
+    // publish. Detect it immediately (instead of waiting the full timeout) so
+    // RB's backoff ladder can surface the failure and the member posts manually.
+    if (/confirm (your )?identity|verify (your )?identity|upload (your )?(id|i\.?d\.?)/i.test(bodyText)) {
+      clearInterval(timer);
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "error", message: "identity_verification" },
+      });
+      return;
+    }
     const direct = href.match(/\/marketplace\/item\/(\d+)/);
     if (direct && !duplicateText) {
       clearInterval(timer);
@@ -242,11 +273,13 @@ window.addEventListener("message", (ev) => {
     return;
   }
   if (msg.type !== "rb-fill-job") return;
-  runFill(msg.payload)
+  const autoPublish = msg.autoPublish === true;
+  runFill(msg.payload, autoPublish)
     .then((report) => {
       post({ type: "rb-fill-report", report });
-      // Start watching for the member's Publish click (assisted publish).
-      if (!report.addressUnresolved) watchPublishOutcome();
+      // Assisted publish: watch for the member's Publish click. In auto mode
+      // `runFill` already clicked Publish and started its own watcher.
+      if (!report.addressUnresolved && !autoPublish) watchPublishOutcome();
     })
     .catch((e) => {
       status("error", `Fill crashed: ${errMsg(e)}`);

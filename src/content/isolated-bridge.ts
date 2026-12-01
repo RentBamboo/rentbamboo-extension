@@ -96,6 +96,7 @@ function deliverJob() {
       type: "rb-fill-job",
       payload: pendingJob.payload,
       jobId: pendingJob.listingId,
+      autoPublish: pendingJob.autoPublish,
     });
     pendingJob = null;
   }

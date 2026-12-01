@@ -24,7 +24,30 @@ interface TodoGroup {
   postedToday: number;
   maxPerDay: number;
   capNote: string | null;
+  /** Earliest FUTURE queued slot (ISO) — null when nothing is slotted ahead. */
+  nextScheduledAt: string | null;
   rows: TodoRow[];
+}
+
+/** "in 3m" / "in 2h" / "in 1d" for the next scheduled slot. */
+function rel(iso: string): string {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) return "now";
+  const m = Math.round(ms / 60_000);
+  if (m < 60) return `in ${m}m`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `in ${h}h`;
+  return `in ${Math.round(h / 24)}d`;
+}
+
+/** "Dec 1 · 5:00pm" — the hover-exact twin of rel(). */
+function exact(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 const LOCAL_BASE = "http://localhost:3000";
@@ -304,6 +327,15 @@ export function Popup() {
               <span className="rb-section-count">
                 {activeGroup.rows.length} due
               </span>
+              {activeGroup.nextScheduledAt &&
+                new Date(activeGroup.nextScheduledAt).getTime() > Date.now() && (
+                  <span
+                    className="rb-section-next"
+                    title={exact(activeGroup.nextScheduledAt)}
+                  >
+                    · next {rel(activeGroup.nextScheduledAt)}
+                  </span>
+                )}
             </div>
 
             {/* Team selector — one team at a time, image + name */}
@@ -346,6 +378,15 @@ export function Popup() {
                 Nothing is due for {activeGroup.teamName} right now. New listings appear here when
                 they're ready to post.
               </p>
+              {activeGroup.nextScheduledAt &&
+                new Date(activeGroup.nextScheduledAt).getTime() > Date.now() && (
+                  <p
+                    className="rb-empty-copy"
+                    title={exact(activeGroup.nextScheduledAt)}
+                  >
+                    Next post {rel(activeGroup.nextScheduledAt)}
+                  </p>
+                )}
             </div>
           )}
 
@@ -363,7 +404,16 @@ export function Popup() {
                   <span className="rb-row-body">
                     {row.action === "create" ? (
                       <>
-                        <span className="rb-tag">Due</span>
+                        <span
+                          className="rb-tag"
+                          title={
+                            row.scheduledAt
+                              ? `Due since ${exact(row.scheduledAt)}`
+                              : "Ready now"
+                          }
+                        >
+                          Due
+                        </span>
                         <div className="t">{row.title}</div>
                         <div className="m">
                           ${row.price} · {row.action}
