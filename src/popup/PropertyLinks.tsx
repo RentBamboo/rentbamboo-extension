@@ -88,11 +88,7 @@ export function PropertyLinksSection({
       <div className="rb-section-label">
         <span className="rb-section-bar" />
         <span className="rb-section-txt">Property links</span>
-        {!loading && !error && (
-          <span className="rb-section-count">
-            {properties.length} prop{properties.length === 1 ? "" : "s"}
-          </span>
-        )}
+
       </div>
 
       {loading && <p className="rb-empty">Loading properties…</p>}

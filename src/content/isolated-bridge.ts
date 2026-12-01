@@ -9,6 +9,9 @@
  *     error, blocked, published — expand on their own. The member can
  *     dismiss it with the ×; the dismissal lasts until the next fill job
  *     starts, and after that only error / blocked / published interrupt it.
+ *     A "Show notifications" preference (popup toggle, default on) turns off
+ *     the routine / ready toasts entirely while still surfacing those same
+ *     critical alerts.
  *  2. The messaging bridge between the service worker and the MAIN-world
  *     driver. The MAIN world announces itself when ready ("rb-driver-ready");
  *     a job arriving before that is held and delivered on readiness — no
@@ -34,6 +37,8 @@ const COLLAPSE_MS = 4000;
 const COLLAPSE_IMPORTANT_MS = 8000;
 const IDLE_TEXT =
   "Ready when you are — click Post in the RentBamboo popup to fill a listing.";
+/** Storage key for the member's "show Facebook status notifications" preference. */
+const SETTING_KEY = "showStatusNotifications";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -140,6 +145,13 @@ document.documentElement.appendChild(popover);
 let showPopover = location.pathname.startsWith("/marketplace");
 /** Set by the × button; reset when a new fill job starts. Page-scoped only. */
 let dismissed = false;
+/**
+ * The member's "show Facebook status notifications" preference. When off,
+ * routine progress / ready toasts are suppressed, but critical alerts
+ * (error, blocked, published) still show so nothing is missed. Read from
+ * storage at load and kept live via storage.onChanged.
+ */
+let statusNotificationsOn = true;
 /** Once the notification has opened for this job, routine updates don't re-open it. */
 let everExpanded = false;
 /** Hover/focus holds the notification open (the collapse timer is paused). */
@@ -152,6 +164,9 @@ bodyEl.textContent = IDLE_TEXT;
 popover.classList.add("rb-idle");
 popover.classList.add("rb-collapsed");
 popover.style.display = showPopover ? "block" : "none";
+// The member may have turned status notifications off; read the preference
+// and hide the idle dot (and future routine toasts) if so.
+readNotificationSetting();
 
 function setStateClass(state: string) {
   for (const c of [
@@ -194,6 +209,44 @@ function dismiss() {
 }
 
 /**
+ * Whether the popover should be visible right now. Notifications are off
+ * only suppresses routine states — a critical alert (error / blocked /
+ * published) always shows, exactly like a dismissal does.
+ */
+function shouldDisplay(): boolean {
+  if (!showPopover) return false;
+  if (dismissed && !INTERRUPT.has(currentState)) return false;
+  if (!statusNotificationsOn && !INTERRUPT.has(currentState)) return false;
+  return true;
+}
+
+/** Re-apply visibility after the setting loads or changes (no expand/collapse
+ * change — that is driven by setStatus / user events). */
+function syncVisibility(): void {
+  if (!shouldDisplay()) {
+    popover.style.display = "none";
+  } else if (popover.style.display === "none") {
+    // Restore whatever state it had (e.g. re-enabling re-shows the idle dot).
+    popover.style.display = "block";
+  }
+}
+
+/** Read the notification preference from storage (defaults to on). */
+function readNotificationSetting(): void {
+  try {
+    chrome.storage.local
+      .get(SETTING_KEY)
+      .then((r) => {
+        statusNotificationsOn = r?.[SETTING_KEY] !== false;
+        syncVisibility();
+      })
+      .catch(() => {});
+  } catch {
+    // storage is unavailable in some contexts; default to showing.
+  }
+}
+
+/**
  * Apply a driver status update. If already open, routine updates just
  * refresh the text and let the timer run; if collapsed, routine updates
  * stay collapsed (except the very first update of a job, which opens the
@@ -204,7 +257,7 @@ function setStatus(state: string, text: string) {
   setStateClass(state);
   bodyEl.textContent = text;
   currentState = state;
-  if (!showPopover || (dismissed && !INTERRUPT.has(state))) {
+  if (!shouldDisplay()) {
     popover.style.display = "none";
     return;
   }
@@ -340,6 +393,18 @@ window.addEventListener("message", (ev) => {
       });
   }
 });
+
+// React live to the member toggling the notification preference in the popup.
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes[SETTING_KEY]) {
+      statusNotificationsOn = changes[SETTING_KEY].newValue !== false;
+      syncVisibility();
+    }
+  });
+} catch {
+  // storage unavailable; ignore (defaults to showing notifications).
+}
 
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   const m = msg as { type?: string; job?: FbJob } | null;

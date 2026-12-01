@@ -76,6 +76,8 @@ interface Ctx {
   body: El;
   startJob: (job: FbJob) => void;
   message: (data: unknown) => void;
+  /** Simulate the popup toggling the show-status-notifications preference. */
+  setNotifications: (on: boolean) => void;
 }
 
 let ctx: Ctx;
@@ -117,6 +119,9 @@ beforeEach(async () => {
   const runtimeListeners: Array<
     (m: unknown, s: unknown, r: (v: unknown) => void) => unknown
   > = [];
+  let storageChangeHandler:
+    | ((changes: Record<string, { newValue?: unknown }>, area: string) => void)
+    | undefined;
   const chrome = {
     runtime: {
       sendMessage: vi.fn(async (m: unknown) => {
@@ -126,6 +131,18 @@ beforeEach(async () => {
       onMessage: {
         addListener: (h: (m: unknown, s: unknown, r: (v: unknown) => void) => unknown) =>
           runtimeListeners.push(h),
+      },
+    },
+    storage: {
+      local: {
+        get: vi.fn(async () => ({})),
+      },
+      onChanged: {
+        addListener: (
+          h: (changes: Record<string, { newValue?: unknown }>, area: string) => void,
+        ) => {
+          storageChangeHandler = h;
+        },
       },
     },
   };
@@ -151,6 +168,9 @@ beforeEach(async () => {
     },
     message: (data) => {
       for (const h of winListeners["message"] ?? []) h({ source: win, data });
+    },
+    setNotifications: (on) => {
+      storageChangeHandler?.({ showStatusNotifications: { newValue: on } }, "local");
     },
   };
 });
@@ -244,6 +264,72 @@ describe("status notification", () => {
     vi.advanceTimersByTime(4000); // routine delay — important states hold longer
     expect(ctx.popover.classList.contains("rb-collapsed")).toBe(false);
     vi.advanceTimersByTime(4000); // 8s total
+    expect(ctx.popover.classList.contains("rb-collapsed")).toBe(true);
+  });
+});
+
+describe("show status notifications preference", () => {
+  it("turning notifications off hides the idle dot", () => {
+    expect(ctx.popover.style.display).toBe("block");
+    ctx.setNotifications(false);
+    expect(ctx.popover.style.display).toBe("none");
+  });
+
+  it("routine progress and ready toasts stay hidden when off", () => {
+    ctx.setNotifications(false);
+    ctx.startJob(JOB);
+    // "Starting the fill…" is routine and must not appear.
+    expect(ctx.popover.style.display).toBe("none");
+
+    ctx.message({ type: "rb-status", state: "filling", text: "Uploading photos…" });
+    expect(ctx.popover.style.display).toBe("none");
+
+    ctx.message({
+      type: "rb-status",
+      state: "ready",
+      text: "Ready — review everything, then click Publish.",
+    });
+    expect(ctx.popover.style.display).toBe("none");
+  });
+
+  it("critical alerts (error / blocked / published) still show when off", () => {
+    ctx.setNotifications(false);
+
+    ctx.message({ type: "rb-status", state: "error", text: "Something went wrong." });
+    expect(ctx.popover.style.display).toBe("block");
+    expect(ctx.popover.classList.contains("rb-collapsed")).toBe(false);
+    expect(ctx.body.textContent).toBe("Something went wrong.");
+
+    // Published (a fill-report with publish found) also surfaces.
+    const report: FillReport = {
+      version: "0.1.0",
+      steps: [],
+      errors: [],
+      next: { found: true, ariaDisabled: null },
+      step2: { url: "https://www.facebook.com/marketplace/create/rental", publishFound: true },
+      addressUnresolved: false,
+    };
+    ctx.message({ type: "rb-fill-report", report });
+    expect(ctx.body.textContent).toBe("Ready — review everything, then click Publish.");
+    // ...but "ready" is routine, so the popover hides again.
+    expect(ctx.popover.style.display).toBe("none");
+
+    // A blocked state re-surfaces and stays open.
+    ctx.message({
+      type: "rb-status",
+      state: "blocked",
+      text: "Address wasn't resolved — enter it manually.",
+    });
+    expect(ctx.popover.style.display).toBe("block");
+    expect(ctx.popover.classList.contains("rb-collapsed")).toBe(false);
+  });
+
+  it("re-enabling notifications brings the idle dot back", () => {
+    ctx.setNotifications(false);
+    expect(ctx.popover.style.display).toBe("none");
+
+    ctx.setNotifications(true);
+    expect(ctx.popover.style.display).toBe("block");
     expect(ctx.popover.classList.contains("rb-collapsed")).toBe(true);
   });
 });

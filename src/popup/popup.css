@@ -18,15 +18,15 @@
 }
 
 .rb-pop {
+  box-sizing: border-box;
   background: var(--rb-surface);
   color: var(--rb-ink);
   padding: 16px;
   min-width: 360px;
-  min-height: 480px;
-  max-height: 560px;
-  overflow-y: auto;
-  overflow-x: hidden; /* keep a wide dropdown from widening the popup */
-  scrollbar-width: none; /* Firefox */
+  height: min(560px, 100vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -36,6 +36,7 @@
 html, body {
   min-width: 360px;
   min-height: 480px;
+  margin: 0;
 }
 
 .rb-title {
@@ -174,6 +175,142 @@ html, body {
   font-style: italic;
   color: var(--rb-muted);
   margin: 2px 2px 12px;
+}
+
+/* Show-status-notifications toggle — sits inside a Settings card. */
+.rb-notif-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted-2);
+  cursor: pointer;
+  user-select: none;
+}
+.rb-notif-toggle input { accent-color: var(--rb-sage); }
+.rb-notif-toggle span { white-space: nowrap; }
+
+/* ── Pager navigation (Marketplace / Profile / Settings) ── */
+.rb-pager-dots {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin: 2px 0 0;
+}
+.rb-pager-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--rb-track);
+  transition: background 200ms ease-out, width 200ms var(--rb-ease-out);
+}
+.rb-pager-dot-active { background: var(--rb-sage); width: 16px; }
+
+.rb-pager-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: 12px;
+  cursor: grab;
+}
+.rb-pager-viewport:active { cursor: grabbing; }
+.rb-pager-track {
+  display: flex;
+  height: 100%;
+  transition: transform 280ms var(--rb-ease-out);
+  will-change: transform;
+}
+.rb-pager-page {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow-y: auto;
+  padding-bottom: 12px;
+  scrollbar-width: none;
+}
+.rb-pager-page::-webkit-scrollbar { display: none; }
+.rb-pager-page .rb-section-label { margin-top: 0; }
+
+.rb-pager-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--rb-hairline);
+}
+.rb-pager-arrow {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--rb-hairline);
+  border-radius: 999px;
+  background: var(--rb-card);
+  color: var(--rb-muted-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 150ms ease-out, color 150ms ease-out, transform 120ms ease-out;
+}
+.rb-pager-arrow:hover { background: var(--rb-sage-wash); color: var(--rb-sage-dark); }
+.rb-pager-arrow:active { transform: scale(0.94); }
+.rb-pager-arrow:disabled { opacity: 0.4; cursor: default; }
+.rb-pager-hint { font-size: 10.5px; font-style: italic; color: var(--rb-muted); }
+
+/* ── Settings cards ── */
+.rb-setting {
+  background: var(--rb-card);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  box-shadow: var(--rb-shadow);
+}
+.rb-setting-hint {
+  font-size: 11px;
+  color: var(--rb-muted);
+  margin: 6px 0 0;
+  line-height: 1.4;
+}
+
+/* ── Profile card ── */
+.rb-profile-card {
+  background: var(--rb-card);
+  border: 1px solid var(--rb-hairline);
+  border-radius: 14px;
+  padding: 4px 14px;
+  box-shadow: var(--rb-shadow);
+}
+.rb-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--rb-hairline);
+}
+.rb-profile-row:last-child { border-bottom: 0; }
+.rb-profile-label {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+}
+.rb-profile-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--rb-ink);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rb-profile-hint {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--rb-muted);
+  margin: 10px 2px 0;
 }
 
 .rb-row {
@@ -395,6 +532,7 @@ html, body {
 
 @media (prefers-reduced-motion: reduce) {
   .rb-btn { transition: none; }
+  .rb-pager-track, .rb-pager-dot, .rb-pager-arrow { transition: none; }
 }
 
 /* ── Motion (restrained; only where it passes the animation gate) ── */

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FbJob } from "../shared/types";
 import { TeamSelect } from "./ui/team-select";
 import { PropertyLinksSection } from "./PropertyLinks";
@@ -67,6 +67,10 @@ interface LogEntry {
   attrs: Record<string, unknown>;
 }
 
+/** The popup is a horizontal pager over these full pages (Marketplace / Profile / Settings). */
+const PAGE_COUNT = 3;
+const PAGE_LABELS = ["Marketplace", "Profile", "Settings"];
+
 /**
  * Every popup → service-worker message races a timeout so a hung SW (or a
  * hung tab the SW is waiting on) can never freeze the popup on the loading
@@ -101,10 +105,35 @@ export function Popup() {
   const [status, setStatus] = useState("");
   const [rbBase, setRbBase] = useState<string>(PROD_BASE);
   const [bridgeInfo, setBridgeInfo] = useState<string>("");
-  const [fbInfo, setFbInfo] = useState<string>("");
+  const [fbUserId, setFbUserId] = useState<string | null>(null);
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
   const [needsRbTab, setNeedsRbTab] = useState(false);
   const [dupBlocked, setDupBlocked] = useState<Record<string, { blockedAt: number }>>({});
+  const [showNotifications, setShowNotifications] = useState(true);
+  const [page, setPage] = useState(0);
+  const version = chrome.runtime.getManifest().version;
+
+  // Pager: swipe / arrow navigation between the three full pages.
+  const pagerViewport = useRef<HTMLDivElement>(null);
+  const swipeStart = useRef<number | null>(null);
+  const goPage = (n: number) => setPage(Math.max(0, Math.min(PAGE_COUNT - 1, n)));
+  const onPointerDown = (e: React.PointerEvent) => {
+    swipeStart.current = e.clientX;
+  };
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (swipeStart.current == null) return;
+    const dx = e.clientX - swipeStart.current;
+    if (Math.abs(dx) > 30) goPage(page + (dx < 0 ? 1 : -1));
+    swipeStart.current = null;
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowRight") goPage(page + 1);
+      else if (e.key === "ArrowLeft") goPage(page - 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page]);
 
   const activeGroup = groups.find((g) => g.teamId === activeTeamId) ?? groups[0] ?? null;
   const currentTeamId = activeGroup?.teamId ?? null;
@@ -186,9 +215,9 @@ export function Popup() {
   const checkFb = async () => {
     try {
       const id = await send<string | null>({ type: "get-fb-user-id" });
-      setFbInfo(id ? `Facebook account: ${id}` : "Not signed into Facebook");
+      setFbUserId(id);
     } catch {
-      setFbInfo("Facebook check failed");
+      setFbUserId(null);
     }
   };
 
@@ -240,6 +269,8 @@ export function Popup() {
           type: "get-dup-blocked",
         });
         if (dup) setDupBlocked(dup);
+        const prefs = await chrome.storage.local.get("showStatusNotifications");
+        setShowNotifications(prefs.showStatusNotifications !== false);
       } catch {
         setError("The extension didn't respond — reload it and retry.");
         setLoading(false);
@@ -253,6 +284,15 @@ export function Popup() {
     await send({ type: "set-rb-base", base });
     setRbBase(base);
     await load();
+  };
+
+  const toggleNotifications = async (on: boolean) => {
+    setShowNotifications(on);
+    try {
+      await chrome.storage.local.set({ showStatusNotifications: on });
+    } catch {
+      setStatus("Couldn't save the notification setting.");
+    }
   };
 
   const post = async (row: TodoRow) => {
@@ -295,6 +335,23 @@ export function Popup() {
       </p>
       <p className="rb-sub">your listings, ready to post</p>
 
+      <div className="rb-pager-dots" aria-hidden="true">
+        {PAGE_LABELS.map((label, i) => (
+          <span
+            key={label}
+            className={`rb-pager-dot ${page === i ? "rb-pager-dot-active" : ""}`}
+          />
+        ))}
+      </div>
+
+      <div
+        className="rb-pager-viewport"
+        ref={pagerViewport}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+      >
+        <div className="rb-pager-track" style={{ transform: `translateX(-${page * 100}%)` }}>
+          <div className="rb-pager-page" aria-label="Marketplace">
       {loading && (
         <div className="rb-fade-in" role="status" aria-label="Loading">
           <div className="rb-skeleton">
@@ -491,60 +548,145 @@ export function Popup() {
         </div>
       )}
 
-      {status && !error && <p className="rb-status">{status}</p>}
-
-      {isDev && (
-        <details className="rb-dev-panel">
-          <summary>Developer</summary>
-          <div className="rb-dev">
-            <label className="rb-dev-toggle">
-              <input
-                type="checkbox"
-                checked={rbBase === LOCAL_BASE}
-                onChange={(e) => toggleLocal(e.target.checked)}
-              />
-              Use local RentBamboo
-            </label>
-            <div className="rb-meta">
-              <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : ""}>{bridgeInfo}</span>
-              <span>{fbInfo}</span>
-            </div>
-            <button className="rb-refresh" onClick={load}>
-              Refresh
-            </button>
           </div>
-          <div className="rb-log">
-            <div className="rb-log-head">
-              <span>Log</span>
-              <span className="rb-log-actions">
-                <button className="rb-refresh" onClick={clearLog}>
-                  Clear
-                </button>
-                <button className="rb-refresh" onClick={sendLog}>
-                  Send log to RB
-                </button>
+
+          <div className="rb-pager-page" aria-label="Profile">
+          <div className="rb-section-label">
+            <span className="rb-section-bar" />
+            <span className="rb-section-txt">Profile</span>
+          </div>
+
+          <div className="rb-profile-card">
+            <div className="rb-profile-row">
+              <span className="rb-profile-label">Facebook account</span>
+              <span className="rb-profile-value">
+                {fbUserId == null ? "Not signed in" : fbUserId}
               </span>
             </div>
-            <div className="rb-log-list">
-              {logEntries.length === 0 ? (
-                <span className="rb-log-empty">No entries yet.</span>
-              ) : (
-                logEntries.map((e, i) => (
-                  <div key={`${e.ts}-${i}`} className={`rb-log-entry rb-log-${e.level}`}>
-                    <span className="rb-log-ts">
-                      {new Date(e.ts).toLocaleTimeString([], { hour12: false })}
-                    </span>
-                    <span className="rb-log-event">{e.event}</span>
-                    {Object.keys(e.attrs ?? {}).length > 0 && (
-                      <span className="rb-log-attrs">{JSON.stringify(e.attrs)}</span>
-                    )}
-                  </div>
-                ))
-              )}
+            <div className="rb-profile-row">
+              <span className="rb-profile-label">RentBamboo team</span>
+              <span className="rb-profile-value">{activeGroup?.teamName || "—"}</span>
+            </div>
+            <div className="rb-profile-row">
+              <span className="rb-profile-label">Posting as</span>
+              <span className="rb-profile-value">
+                {activeGroup?.accountName || "no Facebook account"}
+              </span>
+            </div>
+            <div className="rb-profile-row">
+              <span className="rb-profile-label">Extension</span>
+              <span className="rb-profile-value">v{version}</span>
             </div>
           </div>
-        </details>
-      )}
+
+          <p className="rb-profile-hint">
+            {activeGroup
+              ? `${activeGroup.accountName || "No account"} · ${activeGroup.postedToday} of ${
+                  activeGroup.maxPerDay
+                } posted today.`
+              : "Your posting account shows up once your RentBamboo queue loads."}
+          </p>
+          </div>
+
+          <div className="rb-pager-page" aria-label="Settings">
+          <div className="rb-section-label">
+            <span className="rb-section-bar" />
+            <span className="rb-section-txt">Settings</span>
+          </div>
+
+          <div className="rb-setting">
+            <label className="rb-notif-toggle">
+              <input
+                type="checkbox"
+                checked={showNotifications}
+                onChange={(e) => toggleNotifications(e.target.checked)}
+              />
+              <span>Show status notifications</span>
+            </label>
+            <p className="rb-setting-hint">
+              Routine progress toasts stay hidden on Facebook. Errors, blocked, and published
+              alerts still appear so you never miss a failed or duplicate listing.
+            </p>
+          </div>
+
+          {isDev && (
+            <details className="rb-dev-panel">
+              <summary>Developer</summary>
+              <div className="rb-dev">
+                <label className="rb-dev-toggle">
+                  <input
+                    type="checkbox"
+                    checked={rbBase === LOCAL_BASE}
+                    onChange={(e) => toggleLocal(e.target.checked)}
+                  />
+                  Use local RentBamboo
+                </label>
+                <div className="rb-meta">
+                  <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : ""}>
+                    {bridgeInfo}
+                  </span>
+                </div>
+                <button className="rb-refresh" onClick={load}>
+                  Refresh
+                </button>
+              </div>
+              <div className="rb-log">
+                <div className="rb-log-head">
+                  <span>Log</span>
+                  <span className="rb-log-actions">
+                    <button className="rb-refresh" onClick={clearLog}>
+                      Clear
+                    </button>
+                    <button className="rb-refresh" onClick={sendLog}>
+                      Send log to RB
+                    </button>
+                  </span>
+                </div>
+                <div className="rb-log-list">
+                  {logEntries.length === 0 ? (
+                    <span className="rb-log-empty">No entries yet.</span>
+                  ) : (
+                    logEntries.map((e, i) => (
+                      <div key={`${e.ts}-${i}`} className={`rb-log-entry rb-log-${e.level}`}>
+                        <span className="rb-log-ts">
+                          {new Date(e.ts).toLocaleTimeString([], { hour12: false })}
+                        </span>
+                        <span className="rb-log-event">{e.event}</span>
+                        {Object.keys(e.attrs ?? {}).length > 0 && (
+                          <span className="rb-log-attrs">{JSON.stringify(e.attrs)}</span>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </details>
+          )}
+          </div>
+        </div>
+      </div>
+
+      <div className="rb-pager-nav">
+        <button
+          className="rb-pager-arrow"
+          onClick={() => goPage(page - 1)}
+          disabled={page === 0}
+          aria-label="Previous page"
+        >
+          ‹
+        </button>
+        <span className="rb-pager-hint">swipe or use ← →</span>
+        <button
+          className="rb-pager-arrow"
+          onClick={() => goPage(page + 1)}
+          disabled={page === PAGE_COUNT - 1}
+          aria-label="Next page"
+        >
+          ›
+        </button>
+      </div>
+
+      {status && !error && <p className="rb-status">{status}</p>}
     </div>
   );
 }
