@@ -26,7 +26,7 @@ Extension updates are GitHub Releases — **no website deploy needed**:
 4. Users re-download from the stable link below (until the Chrome Web Store listing is live and auto-updates take over):
 
 ```
-https://github.com/RentBamboo/rentbamboo-fb-extension/releases/latest/download/rentbamboo-fb-extension.zip
+https://github.com/RentBamboo/rentbamboo-extension/releases/latest/download/rentbamboo-extension.zip
 ```
 
 For the Chrome Web Store: upload the same zip at the CWS developer dashboard and submit for review.
