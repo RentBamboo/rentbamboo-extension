@@ -1,8 +1,14 @@
 /**
  * Isolated-world content script for FB Marketplace pages. Two jobs:
  *
- *  1. A corner status popover the member watches while the driver works
- *     (also our debugging surface — it proves the chain is alive).
+ *  1. A corner status notification the member watches while the driver works
+ *     (also our debugging surface — it proves the chain is alive). It stays
+ *     out of the way: idle and routine progress collapse to a small
+ *     state-colored dot a few seconds after the last update (hover or click
+ *     expands it again), while states the member should read — ready,
+ *     error, blocked, published — expand on their own. The member can
+ *     dismiss it with the ×; the dismissal lasts until the next fill job
+ *     starts, and after that only error / blocked / published interrupt it.
  *  2. The messaging bridge between the service worker and the MAIN-world
  *     driver. The MAIN world announces itself when ready ("rb-driver-ready");
  *     a job arriving before that is held and delivered on readiness — no
@@ -14,7 +20,20 @@ function post(msg: unknown) {
   window.postMessage(msg, "*");
 }
 
-/* ── corner popover ─────────────────────────────────────────────── */
+/* ── corner status notification ─────────────────────────────────── */
+
+/** States that auto-expand the notification (the member should read these). */
+const EXPAND = new Set(["ready", "error", "blocked", "published"]);
+/**
+ * States that re-show even after the member dismissed the notification —
+ * they carry information the member must act on, unlike routine progress.
+ */
+const INTERRUPT = new Set(["error", "blocked", "published"]);
+/** Quiet period before collapsing; routine states get out of the way fast. */
+const COLLAPSE_MS = 4000;
+const COLLAPSE_IMPORTANT_MS = 8000;
+const IDLE_TEXT =
+  "Ready when you are — click Post in the RentBamboo popup to fill a listing.";
 
 const style = document.createElement("style");
 style.textContent = `
@@ -23,43 +42,72 @@ style.textContent = `
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
     background: #fbfaf6; color: #1c1c1a;
-    border-left: 4px solid #6b9e5a;
+    border-left: 4px solid var(--rb-accent, #6b9e5a);
     border-radius: 12px;
     box-shadow: 0 6px 20px rgba(4,60,44,.14);
     padding: 12px 14px; max-width: 240px;
     display: none;
-    animation: rb-pop-in 260ms ease-out;
+    --rb-accent: #6b9e5a;
   }
+  #rb-status-popover:not(.rb-collapsed) { animation: rb-pop-in 220ms ease-out; }
   @keyframes rb-pop-in {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: none; }
   }
+  #rb-status-popover.rb-filling,
+  #rb-status-popover.rb-ready,
+  #rb-status-popover.rb-published { --rb-accent: #6b9e5a; }
+  #rb-status-popover.rb-blocked,
+  #rb-status-popover.rb-error { --rb-accent: #b3261e; }
+  #rb-status-popover.rb-warn { --rb-accent: #b45309; }
   #rb-status-popover .rb-title {
-    font-style: italic; font-weight: 600; font-size: 12.5px; margin: 0 0 3px;
+    font-style: italic; font-weight: 600; font-size: 12.5px;
+    margin: 0 22px 3px 0; /* keep clear of the × button */
   }
   #rb-status-popover .rb-body {
     font-size: 12px; color: #6a675c; line-height: 1.4;
   }
+  #rb-status-popover .rb-close {
+    position: absolute; top: 8px; right: 8px;
+    width: 18px; height: 18px; padding: 0;
+    border: 0; border-radius: 5px; background: transparent;
+    color: #8a867a; font-size: 14px; line-height: 18px;
+    text-align: center; cursor: pointer;
+  }
+  #rb-status-popover .rb-close:hover { background: #ece8db; color: #1c1c1a; }
   #rb-status-popover .rb-prog {
     height: 3px; border-radius: 2px; background: #e9e5d8;
     margin-top: 8px; overflow: hidden; display: none;
   }
   #rb-status-popover .rb-prog i {
     display: block; height: 100%; width: 0%;
-    background: #6b9e5a; border-radius: 2px;
+    background: var(--rb-accent); border-radius: 2px;
     transition: width 300ms ease-out;
   }
   #rb-status-popover.rb-filling .rb-prog { display: block; }
   #rb-status-popover.rb-filling .rb-prog i { width: 55%; }
-  #rb-status-popover.rb-ready { border-left-color: #6b9e5a; }
   #rb-status-popover.rb-ready .rb-prog { display: block; }
   #rb-status-popover.rb-ready .rb-prog i { width: 85%; }
   #rb-status-popover.rb-published .rb-prog { display: block; }
   #rb-status-popover.rb-published .rb-prog i { width: 100%; }
-  #rb-status-popover.rb-blocked, #rb-status-popover.rb-error { border-left-color: #b3261e; }
-  #rb-status-popover.rb-warn { border-left-color: #b45309; }
+  /*
+   * Collapsed = a 12px state-colored dot; the content is display:none so a
+   * collapsed notification truly takes no more room than the dot itself.
+   */
+  #rb-status-popover.rb-collapsed {
+    width: 12px; height: 12px; padding: 0; border: 0; border-radius: 50%;
+    background: var(--rb-accent);
+    box-shadow: 0 2px 8px rgba(4,60,44,.2);
+    cursor: pointer;
+  }
+  #rb-status-popover.rb-collapsed .rb-title,
+  #rb-status-popover.rb-collapsed .rb-body,
+  #rb-status-popover.rb-collapsed .rb-close,
+  #rb-status-popover.rb-collapsed .rb-prog { display: none; }
+  #rb-status-popover:focus-visible { outline: 2px solid var(--rb-accent); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) {
-    #rb-status-popover { animation: none; }
+    #rb-status-popover,
+    #rb-status-popover:not(.rb-collapsed) { animation: none; }
     #rb-status-popover .rb-prog i { transition: none; }
   }
 `;
@@ -67,23 +115,130 @@ document.documentElement.appendChild(style);
 
 const popover = document.createElement("div");
 popover.id = "rb-status-popover";
-popover.innerHTML = `
-  <div class="rb-title">RentBamboo</div>
-  <div class="rb-body">…</div>
-  <div class="rb-prog"><i></i></div>
-`;
+popover.setAttribute("role", "status");
+popover.setAttribute("tabindex", "0");
+const titleEl = document.createElement("div");
+titleEl.className = "rb-title";
+titleEl.textContent = "RentBamboo";
+const closeBtn = document.createElement("button");
+closeBtn.type = "button";
+closeBtn.className = "rb-close";
+closeBtn.setAttribute("aria-label", "Hide RentBamboo status");
+closeBtn.title = "Hide";
+closeBtn.textContent = "✕";
+const bodyEl = document.createElement("div");
+bodyEl.className = "rb-body";
+const progEl = document.createElement("div");
+progEl.className = "rb-prog";
+progEl.appendChild(document.createElement("i"));
+popover.appendChild(titleEl);
+popover.appendChild(closeBtn);
+popover.appendChild(bodyEl);
+popover.appendChild(progEl);
 document.documentElement.appendChild(popover);
 
 let showPopover = location.pathname.startsWith("/marketplace");
-popover.querySelector(".rb-body")!.textContent =
-  "Ready when you are — click Post in the RentBamboo popup to fill a listing.";
+/** Set by the × button; reset when a new fill job starts. Page-scoped only. */
+let dismissed = false;
+/** Once the notification has opened for this job, routine updates don't re-open it. */
+let everExpanded = false;
+/** Hover/focus holds the notification open (the collapse timer is paused). */
+let hovered = false;
+let currentState = "idle";
+let collapseTimer: ReturnType<typeof setTimeout> | undefined;
+
+// Idle starts as a green dot — the member can hover it for the hint above.
+bodyEl.textContent = IDLE_TEXT;
+popover.classList.add("rb-idle");
+popover.classList.add("rb-collapsed");
 popover.style.display = showPopover ? "block" : "none";
 
-function setStatus(state: string, text: string) {
-  popover.className = `rb-${state}`;
-  popover.querySelector(".rb-body")!.textContent = text;
-  popover.style.display = showPopover ? "block" : "none";
+function setStateClass(state: string) {
+  for (const c of [
+    "rb-idle",
+    "rb-filling",
+    "rb-ready",
+    "rb-published",
+    "rb-blocked",
+    "rb-error",
+    "rb-warn",
+  ]) {
+    popover.classList.remove(c);
+  }
+  popover.classList.add(`rb-${state}`);
 }
+
+function expand() {
+  popover.classList.remove("rb-collapsed");
+  scheduleCollapse();
+}
+
+function collapse() {
+  popover.classList.add("rb-collapsed");
+}
+
+function scheduleCollapse() {
+  if (collapseTimer) clearTimeout(collapseTimer);
+  // Dismissed notifications never decay to the dot: an interrupt re-shows
+  // them and they stay put until the member dismisses them again.
+  if (dismissed || hovered) return;
+  const ms = EXPAND.has(currentState) ? COLLAPSE_IMPORTANT_MS : COLLAPSE_MS;
+  collapseTimer = setTimeout(collapse, ms);
+}
+
+function dismiss() {
+  dismissed = true;
+  hovered = false;
+  if (collapseTimer) clearTimeout(collapseTimer);
+  popover.style.display = "none";
+}
+
+/**
+ * Apply a driver status update. If already open, routine updates just
+ * refresh the text and let the timer run; if collapsed, routine updates
+ * stay collapsed (except the very first update of a job, which opens the
+ * notification so the member learns what the dot means). EXPAND states
+ * always open it, and after a dismissal only INTERRUPT states come back.
+ */
+function setStatus(state: string, text: string) {
+  setStateClass(state);
+  bodyEl.textContent = text;
+  currentState = state;
+  if (!showPopover || (dismissed && !INTERRUPT.has(state))) {
+    popover.style.display = "none";
+    return;
+  }
+  popover.style.display = "block";
+  if (EXPAND.has(state) || !popover.classList.contains("rb-collapsed") || !everExpanded) {
+    everExpanded = true;
+    expand();
+  } else {
+    collapse();
+  }
+}
+
+// Hover (or keyboard focus) expands the dot; leaving starts the quiet period.
+popover.addEventListener("mouseenter", () => {
+  hovered = true;
+  expand();
+});
+popover.addEventListener("mouseleave", () => {
+  hovered = false;
+  scheduleCollapse();
+});
+popover.addEventListener("focusin", () => {
+  hovered = true;
+  expand();
+});
+popover.addEventListener("focusout", () => {
+  hovered = false;
+  scheduleCollapse();
+});
+popover.addEventListener("click", () => expand());
+closeBtn.addEventListener("click", (ev) => {
+  ev.stopPropagation(); // the popover's own click handler would expand it
+  dismiss();
+});
 
 /* ── bridge ─────────────────────────────────────────────────────── */
 
@@ -144,8 +299,9 @@ window.addEventListener("message", (ev) => {
       })
       .catch(() => {});
   } else if (msg.type === "rb-publish-outcome") {
-    const outcome = msg.outcome as { outcome?: string } | undefined;
+    const outcome = msg.outcome as { outcome?: string; message?: string } | undefined;
     const isPublished = outcome?.outcome === "published";
+    const isDuplicate = /duplicate/i.test(outcome?.message ?? "");
     // Only claim success once the SW confirms RB recorded the outcome; on
     // failure RB's retry queue still owns the row and the popover must say so.
     chrome.runtime
@@ -162,6 +318,14 @@ window.addEventListener("message", (ev) => {
         }
         if (isPublished) {
           setStatus("published", "Published ✓ — RentBamboo has been updated.");
+        } else if (isDuplicate) {
+          // Duplicate refusals alert as an error — they interrupt even a
+          // dismissed notification and stay open, because the member must
+          // know the listing is paused for good.
+          setStatus(
+            "error",
+            "Facebook blocked this as a duplicate — it's paused and will clear from your queue.",
+          );
         } else {
           setStatus("warn", "RentBamboo has been notified — the listing will be offered again.");
         }
@@ -181,6 +345,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   const m = msg as { type?: string; job?: FbJob } | null;
   if (m?.type === "start-job" && m.job) {
     showPopover = true;
+    dismissed = false;
+    everExpanded = false;
     pendingJob = m.job;
     setStatus("filling", "Starting the fill…");
     deliverJob();

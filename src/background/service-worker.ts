@@ -326,6 +326,11 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     return true;
   }
 
+  if (m?.type === "get-dup-blocked") {
+    getDupBlocked().then((map) => sendResponse(map));
+    return true;
+  }
+
   if (m?.type === "open-rb") {
     getRbBase()
       .then(async (base) => {
@@ -349,7 +354,27 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   }
 
   if (m?.type === "post-listing" && m.row) {
-    handlePostListing(m.row).then((r) => sendResponse(r));
+    const row = m.row;
+    // Look up the row's group in the todo feed to enforce the daily cap
+    // client-side as a backstop (the feed already gates it server-side).
+    // Fails open when the cap can't be determined — claim + backend remain
+    // the authoritative gates.
+    getTodo()
+      .then((todoRes) => {
+        let cap: { postedToday: number; maxPerDay: number } | undefined;
+        if (todoRes.ok) {
+          const data = todoRes.data as { groups?: TodoGroup[] } | null;
+          const group = data?.groups?.find((g) =>
+            (g.rows ?? []).some((r) => r.listingId === row.listingId),
+          );
+          if (group && group.maxPerDay != null) {
+            cap = { postedToday: group.postedToday ?? 0, maxPerDay: group.maxPerDay };
+          }
+        }
+        return handlePostListing(row, cap);
+      })
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, reason: String(e) }));
     return true;
   }
 
@@ -449,17 +474,39 @@ async function handleStartJob(
 }
 
 /** The popup's single-click path: claim → take over an FB tab → fill. */
-async function handlePostListing(row: {
-  listingId: string;
-  action: "create" | "edit" | "remove";
-  payload: FbJob["payload"];
-  fbItemId?: string | null;
-  fbListingUrl?: string | null;
-  autoPublish?: boolean;
-}): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
+async function handlePostListing(
+  row: {
+    listingId: string;
+    action: "create" | "edit" | "remove";
+    payload: FbJob["payload"];
+    fbItemId?: string | null;
+    fbListingUrl?: string | null;
+    autoPublish?: boolean;
+  },
+  cap?: { postedToday: number; maxPerDay: number },
+): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
   const fbUserId = await getFbUserId();
   if (!fbUserId) {
     return { ok: false, reason: "not signed into Facebook" };
+  }
+  // Duplicate-blocked backstop: once FB refuses a listing as a duplicate,
+  // the extension never re-posts it. The backend may keep offering it until
+  // it clears the row; the member sees the same friendly refusal.
+  if ((await getDupBlocked())[row.listingId]) {
+    return {
+      ok: false,
+      reason:
+        "Facebook blocked this listing as a duplicate — it's paused and will clear from your queue.",
+    };
+  }
+  // Daily-cap backstop (defense in depth): the backend already gates the
+  // feed, but the extension refuses too so a stale feed can never over-post.
+  // Only "create" counts against the cap; edits/removals pass through.
+  if (cap && row.action === "create" && cap.maxPerDay > 0 && cap.postedToday >= cap.maxPerDay) {
+    return {
+      ok: false,
+      reason: "Today's posting limit is reached — more posting unlocks tomorrow.",
+    };
   }
   const claimRes = await claim(row.listingId, fbUserId);
   if (!claimRes.ok) {
@@ -656,6 +703,11 @@ async function handlePublishOutcome(tabId: number, outcome: Record<string, unkno
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
   const listingId = active.listingId;
+  // A duplicate refusal is a hard stop: remember it so the row is never
+  // re-posted, and the 2-day sweep can ask RB to clear it from the queue.
+  if (outcome.outcome === "error" && /duplicate/i.test(String(outcome.message ?? ""))) {
+    await markDupBlocked(listingId);
+  }
   // Persist first: if the report fails or the SW dies mid-call, the retry
   // alarm still owns the outcome — the bridge only claims success when we
   // answer { ok: true }.
@@ -689,6 +741,66 @@ async function drainPendingOutcomes(): Promise<void> {
     }
   }
   await setPending(remaining);
+}
+
+/* ── Duplicate-blocked registry ─────────────────────────────────── */
+
+const DUP_KEY = "dupBlocked";
+/** Two days: if FB's duplicate refusal isn't resolved by then, ask RB to clear it. */
+const DUP_CLEAR_MS = 48 * 60 * 60 * 1000;
+
+interface DupEntry {
+  blockedAt: number;
+  /** True once the 2-day terminal report reached RB (never re-report). */
+  terminalReported?: boolean;
+}
+
+async function getDupBlocked(): Promise<Record<string, DupEntry>> {
+  try {
+    const r = await chrome.storage.local.get(DUP_KEY);
+    const v = r[DUP_KEY];
+    return v && typeof v === "object" ? (v as Record<string, DupEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Remember a duplicate refusal forever: the extension never re-posts it. */
+async function markDupBlocked(listingId: string): Promise<void> {
+  const map = await getDupBlocked();
+  if (map[listingId]) return;
+  map[listingId] = { blockedAt: Date.now() };
+  await chrome.storage.local.set({ [DUP_KEY]: map });
+  await log("info", "dup-blocked", { listingId });
+}
+
+/**
+ * Two-day rule: when a duplicate-blocked listing is still unresolved after
+ * 48h, send RB a terminal report so the row can be cleared from the queue.
+ * The local suppression stays regardless — a duplicate-blocked listing is
+ * never re-posted by this extension.
+ */
+export async function sweepDupBlocked(now = Date.now()): Promise<void> {
+  const map = await getDupBlocked();
+  let changed = false;
+  for (const [listingId, entry] of Object.entries(map)) {
+    if (entry.terminalReported) continue;
+    if (now - entry.blockedAt < DUP_CLEAR_MS) continue;
+    const r = await report(listingId, {
+      outcome: "error",
+      message: "duplicate_unresolved_48h",
+    });
+    if (r.ok) {
+      entry.terminalReported = true;
+      changed = true;
+    } else {
+      await log("warn", "dup-sweep", {
+        listingId,
+        reason: r.reason ?? `status ${r.status}`,
+      });
+    }
+  }
+  if (changed) await chrome.storage.local.set({ [DUP_KEY]: map });
 }
 
 async function handleRelease(listingId: string) {
@@ -757,6 +869,10 @@ interface TodoGroup {
   teamId: string;
   autoPublish?: boolean;
   rows?: TodoRow[];
+  /** Backend-reported daily posting counts — displayed and used as the
+   * client-side cap backstop (the backend feed remains authoritative). */
+  postedToday?: number;
+  maxPerDay?: number;
 }
 
 /** Guards overlapping alarm ticks (1-min period vs. a slow fill). */
@@ -794,15 +910,41 @@ export async function runAutoPublish(): Promise<void> {
     }
     const data = todoRes.data as { groups?: TodoGroup[] } | null;
     const groups = data?.groups ?? [];
+    const dupBlocked = await getDupBlocked();
     let claimed = 0;
     for (const group of groups) {
       if (group.autoPublish !== true) continue;
+      // Skip teams already at their daily cap — quiet no-op, not an error.
+      // (handlePostListing also refuses, so this only avoids noisy warn logs
+      // every tick while a capped team still has rows in the feed.)
+      if (
+        group.maxPerDay != null &&
+        group.maxPerDay > 0 &&
+        (group.postedToday ?? 0) >= group.maxPerDay
+      ) {
+        await log("info", "auto-publish", { teamId: group.teamId, skipped: "daily-cap" });
+        continue;
+      }
       const createRows = (group.rows ?? [])
         .filter((r) => r.action === "create")
         .sort((a, b) => (a.scheduledAt ?? "").localeCompare(b.scheduledAt ?? ""));
       const row = createRows[0];
       if (!row) continue;
-      const res = await handlePostListing({ ...row, autoPublish: true });
+      // Never re-post a listing FB already blocked as a duplicate — the
+      // backend may keep offering it until the 2-day clear lands.
+      if (dupBlocked[row.listingId]) {
+        await log("info", "auto-publish", {
+          listingId: row.listingId,
+          skipped: "duplicate-blocked",
+        });
+        continue;
+      }
+      const res = await handlePostListing(
+        { ...row, autoPublish: true },
+        group.maxPerDay != null
+          ? { postedToday: group.postedToday ?? 0, maxPerDay: group.maxPerDay }
+          : undefined,
+      );
       if (res.ok) {
         // One job at a time: `handlePostListing` just claimed a row and set
         // `activeJob`. Claiming a second team in this tick would clobber the
@@ -844,6 +986,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   })();
 });
 
+/**
+ * A claim older than this is released so the row returns to the queue.
+ * Keep the publish watcher's timeout (driver.ts) under this value.
+ */
+const CLAIM_TTL_MS = 10 * 60 * 1000;
+
 chrome.alarms.create("claim-ttl", { periodInMinutes: 1 });
 chrome.alarms.create("retry-outcomes", { periodInMinutes: 2 });
 chrome.alarms.create("heartbeat", { periodInMinutes: 1 });
@@ -859,13 +1007,14 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       }
       if (alarm.name === "claim-ttl") {
         const active = await getActive();
-        if (active && Date.now() - active.claimedAt > 30 * 60 * 1000) {
+        if (active && Date.now() - active.claimedAt > CLAIM_TTL_MS) {
           await tryReleaseActive(active, "claim-ttl");
         }
       }
       if (alarm.name === "claim-ttl" || alarm.name === "retry-outcomes") {
         await drainPendingOutcomes();
         await retryOrphanedRelease();
+        await sweepDupBlocked();
       }
     } catch (e) {
       await log("error", "alarm", {

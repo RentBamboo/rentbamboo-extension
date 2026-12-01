@@ -5,7 +5,14 @@
  * publish contract.
  */
 import type { FbPayload, FillReport } from "../../shared/types";
-import { injectPhotos, pickCombobox, clickSwitch, setText, selectAddress } from "./field-map";
+import {
+  composerSentinelsReady,
+  injectPhotos,
+  pickCombobox,
+  clickSwitch,
+  setText,
+  selectAddress,
+} from "./field-map";
 import { detectOutcome, extractItemId } from "./outcome";
 
 const VERSION = "0.1.0";
@@ -13,6 +20,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const post = (msg: unknown) => window.postMessage(msg, "*");
 const status = (state: string, text: string) => post({ type: "rb-status", state, text });
+
+/**
+ * Composer settle constants. FB mounts the rental form asynchronously after
+ * document_idle — the bridge can deliver a job before any field exists. We
+ * poll until the core fields appear, then hold a settle window so the page
+ * finishes loading before the first keystroke.
+ */
+const COMPOSER_POLL_MS = 750;
+const COMPOSER_SETTLE_MS = 5_000;
+const COMPOSER_TIMEOUT_MS = 30_000;
+
+/** Jittered pause so field fills don't fire back-to-back like a bot. */
+const humanPause = (min = 300, max = 800) => sleep(min + Math.random() * (max - min));
 
 function makeReport(): FillReport {
   return {
@@ -55,7 +75,9 @@ async function fillCreate(payload: FbPayload, report: FillReport) {
 
   // 3. Beds / baths / price
   setText(/bedrooms/i, String(payload.bedrooms), "beds", steps);
+  await humanPause();
   setText(/bathrooms/i, String(payload.bathrooms), "baths", steps);
+  await humanPause();
   setText(/price/i, String(payload.price), "price", steps);
 
   // 4. Address (fail-safe)
@@ -75,8 +97,10 @@ async function fillCreate(payload: FbPayload, report: FillReport) {
   }
 
   // 5. Description + advanced details
+  await humanPause();
   setText(/description/i, payload.description, "description", steps);
   if (payload.squareFootage != null) {
+    await humanPause();
     setText(/square feet/i, String(payload.squareFootage), "sqft", steps);
   }
   try {
@@ -143,7 +167,7 @@ async function clickNextAndDetect(report: FillReport) {
   }
   if (btn && btn.getAttribute("aria-disabled") !== "true") {
     btn.click();
-    await sleep(2500);
+    await sleep(5000);
   }
   report.step2 = detectOutcome();
   steps.push(`step2: ${JSON.stringify(report.step2)}`);
@@ -168,8 +192,36 @@ function clickPublish(): boolean {
   return true;
 }
 
+/**
+ * Wait until FB's composer form has actually mounted, then hold a settle
+ * window so the page finishes loading. The bridge delivers the job at
+ * document_idle — without this the fill starts on a page whose fields don't
+ * exist yet, and photos in particular would be silently skipped forever.
+ */
+async function waitForComposer(): Promise<boolean> {
+  const start = Date.now();
+  let readySince: number | null = null;
+  while (Date.now() - start < COMPOSER_TIMEOUT_MS) {
+    if (composerSentinelsReady().ok) {
+      if (readySince == null) readySince = Date.now();
+      if (Date.now() - readySince >= COMPOSER_SETTLE_MS) return true;
+    } else {
+      readySince = null;
+    }
+    await sleep(COMPOSER_POLL_MS);
+  }
+  return false;
+}
+
 export async function runFill(payload: FbPayload, autoPublish = false): Promise<FillReport> {
   const report = makeReport();
+  status("filling", "Waiting for Facebook's posting form to load…");
+  if (!(await waitForComposer())) {
+    report.errors.push("The Facebook posting form never loaded");
+    report.step2 = { url: location.href, publishFound: false, skipped: "composer_not_loaded" };
+    status("error", "Facebook's form didn't load. Close the tab and try again — or fill it manually.");
+    return report;
+  }
   await fillCreate(payload, report);
   await clickNextAndDetect(report);
   if (autoPublish && report.step2.publishFound) {
@@ -187,11 +239,11 @@ export async function runFill(payload: FbPayload, autoPublish = false): Promise<
  * FB's duplicate-refusal banner (post was blocked) and reports it as an
  * error so RB's backoff handles it instead of the row hanging.
  */
-function watchPublishOutcome(timeoutMs = 20 * 60_000) {
-  // 20 min: generous for FB's slow publish flow, still under the 30-min
-  // claim TTL. On timeout we surface an error outcome so RB's backoff
-  // requeues the row with a visible error instead of silently releasing it
-  // into a duplicate post.
+function watchPublishOutcome(timeoutMs = 8 * 60_000) {
+  // 8 min: roomy for FB's usual publish flow, still under the 10-min claim
+  // TTL. On timeout we surface an error outcome so RB's backoff requeues the
+  // row with a visible error instead of silently releasing it into a
+  // duplicate post.
   const startedAt = Date.now();
   const timer = setInterval(() => {
     const href = location.href;
@@ -278,8 +330,10 @@ window.addEventListener("message", (ev) => {
     .then((report) => {
       post({ type: "rb-fill-report", report });
       // Assisted publish: watch for the member's Publish click. In auto mode
-      // `runFill` already clicked Publish and started its own watcher.
-      if (!report.addressUnresolved && !autoPublish) watchPublishOutcome();
+      // `runFill` already clicked Publish and started its own watcher. Skips
+      // are fatal for the fill (address unresolved, composer never loaded) —
+      // don't start a 20-minute watcher on a form that won't publish.
+      if (!report.addressUnresolved && !autoPublish && !report.step2?.skipped) watchPublishOutcome();
     })
     .catch((e) => {
       status("error", `Fill crashed: ${errMsg(e)}`);

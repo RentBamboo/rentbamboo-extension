@@ -34,6 +34,22 @@ function labeled(re: RegExp): HTMLInputElement | HTMLTextAreaElement | null {
   return (l.querySelector("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null) || null;
 }
 
+/**
+ * True once the composer's core fields have mounted. FB renders the form
+ * asynchronously after document_idle; the driver waits on this before
+ * touching anything so fields (especially the photo input) aren't looked up
+ * on a still-empty page.
+ */
+export function composerSentinelsReady(): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (!document.querySelector('input[type="file"][accept*="image"]')) missing.push("photos");
+  if (!document.querySelector('input[aria-label="Address"]') && !labeled(/address/i)) {
+    missing.push("address");
+  }
+  if (!labeled(/price/i)) missing.push("price");
+  return { ok: missing.length === 0, missing };
+}
+
 /** Open a combobox (by label/aria) and pick an option by label regex. */
 export async function pickCombobox(
   labelRe: RegExp,
@@ -110,7 +126,15 @@ export async function injectPhotos(
   photoDataUrls: string[],
   steps: string[],
 ): Promise<boolean> {
-  const input = document.querySelector<HTMLInputElement>('input[type="file"][accept*="image"]');
+  if (photoDataUrls.length === 0) return true;
+  // The input can still be mounting when the fill starts; retry briefly so
+  // photos are never silently dropped on a slow render. waitForComposer()
+  // usually covers this, but a React remount can race the first lookup.
+  let input: HTMLInputElement | null = null;
+  for (let i = 0; i < 10 && !input; i++) {
+    input = document.querySelector<HTMLInputElement>('input[type="file"][accept*="image"]');
+    if (!input) await sleep(500);
+  }
   if (!input) {
     steps.push("photos: file input not found");
     return false;

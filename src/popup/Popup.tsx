@@ -90,6 +90,10 @@ function send<T>(msg: unknown, timeoutMs = 8000): Promise<T | null> {
 }
 
 export function Popup() {
+  // Developer tools are for us, not the customer: the Developer panel (log
+  // viewer, "Send log to RB", local-backend toggle) only exists in dev
+  // builds. Store builds never see it.
+  const isDev = import.meta.env.DEV;
   const [groups, setGroups] = useState<TodoGroup[]>([]);
   const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -100,9 +104,15 @@ export function Popup() {
   const [fbInfo, setFbInfo] = useState<string>("");
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
   const [needsRbTab, setNeedsRbTab] = useState(false);
+  const [dupBlocked, setDupBlocked] = useState<Record<string, { blockedAt: number }>>({});
 
   const activeGroup = groups.find((g) => g.teamId === activeTeamId) ?? groups[0] ?? null;
   const currentTeamId = activeGroup?.teamId ?? null;
+  /** Client-side daily-cap backstop; the backend feed remains authoritative. */
+  const atCap =
+    activeGroup != null &&
+    activeGroup.maxPerDay > 0 &&
+    activeGroup.postedToday >= activeGroup.maxPerDay;
 
   const load = async () => {
     setLoading(true);
@@ -225,7 +235,11 @@ export function Popup() {
         await checkBridge();
         await checkFb();
         await load();
-        await loadLog();
+        if (isDev) await loadLog();
+        const dup = await send<Record<string, { blockedAt: number }>>({
+          type: "get-dup-blocked",
+        });
+        if (dup) setDupBlocked(dup);
       } catch {
         setError("The extension didn't respond — reload it and retry.");
         setLoading(false);
@@ -370,6 +384,14 @@ export function Popup() {
             </div>
           )}
 
+          {atCap && !activeGroup.capNote && (
+            <div className="rb-row">
+              <span className="note">
+                Today's posting limit is reached — more posting unlocks tomorrow.
+              </span>
+            </div>
+          )}
+
           {activeGroup.rows.length === 0 && (
             <div className="rb-empty-state">
               <span className="rb-empty-icon">🏡</span>
@@ -418,9 +440,20 @@ export function Popup() {
                         <div className="m">
                           ${row.price} · {row.action}
                         </div>
-                        <button className="rb-btn" onClick={() => post(row)}>
-                          Post to Marketplace
-                        </button>
+                        {dupBlocked[row.listingId] ? (
+                          <div className="note">
+                            Facebook blocked this as a duplicate — it's paused and will clear
+                            from your queue.
+                          </div>
+                        ) : (
+                          <button
+                            className="rb-btn"
+                            disabled={atCap}
+                            onClick={() => post(row)}
+                          >
+                            Post to Marketplace
+                          </button>
+                        )}
                       </>
                     ) : (
                       <>
@@ -460,56 +493,58 @@ export function Popup() {
 
       {status && !error && <p className="rb-status">{status}</p>}
 
-      <details className="rb-dev-panel">
-        <summary>Developer</summary>
-        <div className="rb-dev">
-          <label className="rb-dev-toggle">
-            <input
-              type="checkbox"
-              checked={rbBase === LOCAL_BASE}
-              onChange={(e) => toggleLocal(e.target.checked)}
-            />
-            Use local RentBamboo
-          </label>
-          <div className="rb-meta">
-            <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : ""}>{bridgeInfo}</span>
-            <span>{fbInfo}</span>
+      {isDev && (
+        <details className="rb-dev-panel">
+          <summary>Developer</summary>
+          <div className="rb-dev">
+            <label className="rb-dev-toggle">
+              <input
+                type="checkbox"
+                checked={rbBase === LOCAL_BASE}
+                onChange={(e) => toggleLocal(e.target.checked)}
+              />
+              Use local RentBamboo
+            </label>
+            <div className="rb-meta">
+              <span className={bridgeInfo.startsWith("Bridge: OK") ? "ok" : ""}>{bridgeInfo}</span>
+              <span>{fbInfo}</span>
+            </div>
+            <button className="rb-refresh" onClick={load}>
+              Refresh
+            </button>
           </div>
-          <button className="rb-refresh" onClick={load}>
-            Refresh
-          </button>
-        </div>
-        <div className="rb-log">
-          <div className="rb-log-head">
-            <span>Log</span>
-            <span className="rb-log-actions">
-              <button className="rb-refresh" onClick={clearLog}>
-                Clear
-              </button>
-              <button className="rb-refresh" onClick={sendLog}>
-                Send log to RB
-              </button>
-            </span>
+          <div className="rb-log">
+            <div className="rb-log-head">
+              <span>Log</span>
+              <span className="rb-log-actions">
+                <button className="rb-refresh" onClick={clearLog}>
+                  Clear
+                </button>
+                <button className="rb-refresh" onClick={sendLog}>
+                  Send log to RB
+                </button>
+              </span>
+            </div>
+            <div className="rb-log-list">
+              {logEntries.length === 0 ? (
+                <span className="rb-log-empty">No entries yet.</span>
+              ) : (
+                logEntries.map((e, i) => (
+                  <div key={`${e.ts}-${i}`} className={`rb-log-entry rb-log-${e.level}`}>
+                    <span className="rb-log-ts">
+                      {new Date(e.ts).toLocaleTimeString([], { hour12: false })}
+                    </span>
+                    <span className="rb-log-event">{e.event}</span>
+                    {Object.keys(e.attrs ?? {}).length > 0 && (
+                      <span className="rb-log-attrs">{JSON.stringify(e.attrs)}</span>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
-          <div className="rb-log-list">
-            {logEntries.length === 0 ? (
-              <span className="rb-log-empty">No entries yet.</span>
-            ) : (
-              logEntries.map((e, i) => (
-                <div key={`${e.ts}-${i}`} className={`rb-log-entry rb-log-${e.level}`}>
-                  <span className="rb-log-ts">
-                    {new Date(e.ts).toLocaleTimeString([], { hour12: false })}
-                  </span>
-                  <span className="rb-log-event">{e.event}</span>
-                  {Object.keys(e.attrs ?? {}).length > 0 && (
-                    <span className="rb-log-attrs">{JSON.stringify(e.attrs)}</span>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </details>
+        </details>
+      )}
     </div>
   );
 }

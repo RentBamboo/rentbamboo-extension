@@ -32,10 +32,12 @@ interface ChromeOptions {
   fbCookie?: string | null;
   tabs?: unknown[];
   todoResponse?: unknown;
+  /** Seed chrome.storage.local (e.g. the duplicate-blocked registry). */
+  localStore?: Record<string, unknown>;
 }
 
 function makeChrome(opts: ChromeOptions = {}) {
-  const local = makeStorage();
+  const local = makeStorage(opts.localStore ?? {});
   const session = makeStorage(opts.activeJob != null ? { activeJob: opts.activeJob } : {});
   return {
     storage: { local, session },
@@ -211,5 +213,99 @@ describe("runAutoPublish", () => {
 
     const auto = entries.find((e) => e.event === "auto-publish");
     expect(auto?.attrs).toMatchObject({ claimed: 1 });
+  });
+
+  it("skips teams already at their daily cap (quiet no-op, no claim)", async () => {
+    vi.stubGlobal(
+      "chrome",
+      makeChrome({
+        fbCookie: "123",
+        tabs: [RB_TAB],
+        todoResponse: {
+          groups: [
+            {
+              teamId: "t1",
+              autoPublish: true,
+              postedToday: 5,
+              maxPerDay: 5,
+              rows: [
+                { listingId: "L1", action: "create", payload: { photos: [] } },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await sw.runAutoPublish();
+
+    const entries = await readLog();
+    expect(entries.map((e) => e.event)).not.toContain("claim");
+    const skipped = entries.find(
+      (e) =>
+        e.event === "auto-publish" &&
+        (e.attrs as { skipped?: string }).skipped === "daily-cap",
+    );
+    expect(skipped?.attrs).toMatchObject({ teamId: "t1", skipped: "daily-cap" });
+  });
+
+  it("never re-posts rows Facebook blocked as duplicates", async () => {
+    vi.stubGlobal(
+      "chrome",
+      makeChrome({
+        fbCookie: "123",
+        tabs: [RB_TAB],
+        localStore: { dupBlocked: { L1: { blockedAt: Date.now() } } },
+        todoResponse: {
+          groups: [
+            {
+              teamId: "t1",
+              autoPublish: true,
+              rows: [
+                { listingId: "L1", action: "create", payload: { photos: [] } },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await sw.runAutoPublish();
+
+    const entries = await readLog();
+    expect(entries.map((e) => e.event)).not.toContain("claim");
+    const skipped = entries.find(
+      (e) =>
+        e.event === "auto-publish" &&
+        (e.attrs as { skipped?: string }).skipped === "duplicate-blocked",
+    );
+    expect(skipped?.attrs).toMatchObject({
+      listingId: "L1",
+      skipped: "duplicate-blocked",
+    });
+  });
+
+  it("reports duplicate-blocked rows to RB for clearing after 2 days", async () => {
+    const chromeStub = makeChrome({
+      fbCookie: "123",
+      tabs: [RB_TAB],
+      localStore: {
+        dupBlocked: {
+          "L-old": { blockedAt: Date.now() - 49 * 60 * 60 * 1000 },
+          "L-fresh": { blockedAt: Date.now() },
+        },
+      },
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    await sw.sweepDupBlocked();
+
+    const entries = await readLog();
+    const reports = entries.filter((e) => e.event === "report");
+    expect(reports.some((r) => r.attrs.listingId === "L-old")).toBe(true);
+    expect(reports.some((r) => r.attrs.listingId === "L-fresh")).toBe(false);
+
+    const store = (await chromeStub.storage.local.get("dupBlocked")) as {
+      dupBlocked?: Record<string, { blockedAt: number; terminalReported?: boolean }>;
+    };
+    expect(store.dupBlocked?.["L-old"].terminalReported).toBe(true);
+    expect(store.dupBlocked?.["L-fresh"].terminalReported).toBeUndefined();
   });
 });
