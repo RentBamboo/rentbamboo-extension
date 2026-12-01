@@ -173,6 +173,19 @@ export async function getPropertyLinks(teamId: string) {
   );
 }
 
+/**
+ * Presence ping: the dashboard's Extension card reads the account's
+ * `extension.lastHeartbeatAt` and shows Online while it stays fresh
+ * (5-minute window). Fire-and-forget — presence is never logged or
+ * alerted; an offline card IS the failure mode.
+ */
+export function sendHeartbeat() {
+  return rb<unknown>("/api/marketplace/extension/heartbeat", {
+    method: "POST",
+    body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+  });
+}
+
 export async function claim(listingId: string, fbUserId: string) {
   const r = await rb<unknown>("/api/marketplace/extension/claim", {
     method: "POST",
@@ -742,9 +755,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.alarms.create("claim-ttl", { periodInMinutes: 1 });
 chrome.alarms.create("retry-outcomes", { periodInMinutes: 2 });
+chrome.alarms.create("heartbeat", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
     try {
+      if (alarm.name === "heartbeat") {
+        await sendHeartbeat();
+      }
       if (alarm.name === "claim-ttl") {
         const active = await getActive();
         if (active && Date.now() - active.claimedAt > 30 * 60 * 1000) {
@@ -762,4 +779,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       });
     }
   })();
+});
+
+// Snappy presence: ping right away after install/startup so the dashboard
+// flips to Online without waiting for the first alarm tick.
+chrome.runtime.onStartup.addListener(() => {
+  void sendHeartbeat();
+});
+chrome.runtime.onInstalled.addListener(() => {
+  void sendHeartbeat();
 });

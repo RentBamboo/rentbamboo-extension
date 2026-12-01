@@ -3,7 +3,7 @@
 // 1. Run the normal Vite build (npm run build).
 // 2. Strip dev-only `http://localhost/*` matches from dist/manifest.json
 //    (host_permissions + the rb-bridge content script).
-// 3. Zip dist/ into releases/rentbamboo-fb-extension-<version>.zip with
+// 3. Zip dist/ into releases/rentbamboo-extension-<version>.zip with
 //    manifest.json at the zip root.
 //
 // Usage: npm run build:store
@@ -64,7 +64,7 @@ rmSync(resolve(distDir, "virtual:temp.js.mjs.map"), { force: true });
 // 3. Zip dist/ into releases/
 mkdirSync(releasesDir, { recursive: true });
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const zipPath = resolve(releasesDir, `rentbamboo-fb-extension-${pkg.version}.zip`);
+const zipPath = resolve(releasesDir, `rentbamboo-extension-${pkg.version}.zip`);
 if (existsSync(zipPath)) {
   rmSync(zipPath);
 }

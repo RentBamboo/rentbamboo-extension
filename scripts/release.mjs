@@ -5,7 +5,7 @@
 //
 // Creates the `v<version>` release on first run; subsequent runs replace the
 // zip asset. The stable public download URL is:
-//   https://github.com/RentBamboo/rentbamboo-fb-extension/releases/latest/download/rentbamboo-fb-extension.zip
+//   https://github.com/RentBamboo/rentbamboo-extension/releases/latest/download/rentbamboo-extension.zip
 //
 // This keeps extension updates off the website deploy entirely.
 import { spawnSync } from "node:child_process";
@@ -15,10 +15,10 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const versionedZip = resolve(root, `releases/rentbamboo-fb-extension-${pkg.version}.zip`);
-// Stable asset name so /releases/latest/download/rentbamboo-fb-extension.zip
+const versionedZip = resolve(root, `releases/rentbamboo-extension-${pkg.version}.zip`);
+// Stable asset name so /releases/latest/download/rentbamboo-extension.zip
 // always resolves regardless of version.
-const stableZip = resolve(root, "releases/rentbamboo-fb-extension.zip");
+const stableZip = resolve(root, "releases/rentbamboo-extension.zip");
 const tag = `v${pkg.version}`;
 
 if (!existsSync(versionedZip)) {
@@ -43,5 +43,5 @@ if (tagExists) {
 }
 
 console.log(
-  `\nDownload: https://github.com/RentBamboo/rentbamboo-fb-extension/releases/latest/download/rentbamboo-fb-extension.zip`,
+  `\nDownload: https://github.com/RentBamboo/rentbamboo-extension/releases/latest/download/rentbamboo-extension.zip`,
 );

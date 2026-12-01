@@ -1,4 +1,4 @@
-# RentBamboo — Facebook Marketplace extension
+# RentBamboo Chrome extension
 
 Chrome MV3 extension (Vite + React + TypeScript) that auto-fills Facebook Marketplace rental listings from RentBamboo's posting queue. It stops at the Publish button — the member reviews the listing and clicks Publish themselves (assisted publish).
 

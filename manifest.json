@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "RentBamboo — Facebook Marketplace",
-  "description": "Post your RentBamboo listings to Facebook Marketplace. Fills the rental composer for you; you review and click Publish.",
+  "name": "RentBamboo",
+  "description": "The RentBamboo browser companion — fills your posting flows for you; you review and click Publish.",
   "permissions": ["cookies", "storage", "tabs", "alarms", "scripting"],
   "host_permissions": [
     "https://rentbamboo.com/*",
@@ -16,7 +16,7 @@
   "background": { "service_worker": "src/background/service-worker.ts" },
   "action": {
     "default_popup": "src/popup/index.html",
-    "default_title": "RentBamboo Marketplace"
+    "default_title": "RentBamboo"
   },
   "icons": {
     "16": "icons/icon16.png",
