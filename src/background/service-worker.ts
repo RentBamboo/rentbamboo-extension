@@ -179,11 +179,53 @@ export async function getPropertyLinks(teamId: string) {
  * (5-minute window). Fire-and-forget — presence is never logged or
  * alerted; an offline card IS the failure mode.
  */
-export function sendHeartbeat() {
+export async function sendHeartbeat() {
+  const fbUserId = await getFbUserId();
+  const installId = await getInstallId().catch(() => undefined);
   return rb<unknown>("/api/marketplace/extension/heartbeat", {
     method: "POST",
-    body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+    body: JSON.stringify({
+      version: chrome.runtime.getManifest().version,
+      fbUserId,
+      installId,
+    }),
   });
+}
+
+/* ── Install identity & uninstall signal ───────────────────────── */
+
+const INSTALL_ID_KEY = "installId";
+
+/**
+ * UUID generated at install, persisted locally, and sent with every API
+ * call. Lets RB count distinct installs and attribute activity per
+ * install; the uninstall URL carries it so removals are observable too.
+ */
+export async function getInstallId(): Promise<string> {
+  const existing = await chrome.storage.local.get(INSTALL_ID_KEY);
+  if (typeof existing[INSTALL_ID_KEY] === "string") {
+    return existing[INSTALL_ID_KEY];
+  }
+  const id = crypto.randomUUID();
+  await chrome.storage.local.set({ [INSTALL_ID_KEY]: id });
+  return id;
+}
+
+/**
+ * Point Chrome's uninstall-survey URL at RB's uninstall endpoint. Chrome
+ * opens it when the extension is removed — the only uninstall signal an
+ * extension gets. Best-effort: telemetry must never break startup.
+ */
+async function setUninstallUrl(): Promise<void> {
+  try {
+    const base = await getRbBase();
+    const installId = await getInstallId();
+    await chrome.runtime.setUninstallURL(
+      `${base}/api/marketplace/extension/uninstall?installId=${encodeURIComponent(installId)}`,
+    );
+  } catch {
+    // ignore — the uninstall signal is best-effort
+  }
 }
 
 export async function claim(listingId: string, fbUserId: string) {
@@ -1029,7 +1071,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // flips to Online without waiting for the first alarm tick.
 chrome.runtime.onStartup.addListener(() => {
   void sendHeartbeat();
+  void setUninstallUrl();
 });
 chrome.runtime.onInstalled.addListener(() => {
   void sendHeartbeat();
+  void setUninstallUrl();
 });

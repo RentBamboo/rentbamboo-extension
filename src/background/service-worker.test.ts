@@ -72,6 +72,7 @@ function makeChrome(opts: ChromeOptions = {}) {
       onStartup: { addListener: vi.fn() },
       onInstalled: { addListener: vi.fn() },
       getManifest: vi.fn(() => ({ version: "0.0.0" })),
+      setUninstallURL: vi.fn(async () => undefined),
     },
     alarms: {
       create: vi.fn(),
@@ -85,8 +86,12 @@ const RB_TAB = { id: 1, url: "https://rentbamboo.com/dashboard", active: true };
 
 let sw: typeof import("./service-worker");
 
+/** The chrome stub the module was imported against — holds the registered
+ *  startup/install listeners, which later per-test stubs do not. */
+const bootChrome = makeChrome();
+
 beforeAll(async () => {
-  vi.stubGlobal("chrome", makeChrome());
+  vi.stubGlobal("chrome", bootChrome);
   sw = await import("./service-worker");
 });
 
@@ -307,5 +312,96 @@ describe("runAutoPublish", () => {
     };
     expect(store.dupBlocked?.["L-old"].terminalReported).toBe(true);
     expect(store.dupBlocked?.["L-fresh"].terminalReported).toBeUndefined();
+  });
+});
+
+describe("telemetry (heartbeat v2)", () => {
+  type BridgeMsg = { type?: string; url?: string; init?: { body?: string } };
+
+  /** Stub chrome, capturing the rb-fetch bridge messages the SW sends. */
+  function chromeWithCapture(opts: ChromeOptions) {
+    const chromeStub = makeChrome(opts);
+    const captured: BridgeMsg[] = [];
+    const origSend = chromeStub.tabs.sendMessage;
+    chromeStub.tabs.sendMessage = vi.fn(
+      async (tabId: number, msg: BridgeMsg) => {
+        if (msg?.type === "rb-fetch") {
+          captured.push({ type: "rb-fetch", url: msg.url ?? "", init: msg.init });
+        }
+        return origSend(tabId, msg);
+      },
+    );
+    return { chromeStub, captured };
+  }
+
+  it("sends version, fbUserId and installId in the heartbeat", async () => {
+    const { chromeStub, captured } = chromeWithCapture({
+      fbCookie: "fb-cookie-123",
+      tabs: [RB_TAB],
+      localStore: { installId: "inst-9" },
+    });
+    vi.stubGlobal("chrome", chromeStub);
+
+    const res = await sw.sendHeartbeat();
+    expect(res.ok).toBe(true);
+
+    const hb = captured.find((m) => m.url?.includes("/extension/heartbeat"));
+    expect(hb).toBeTruthy();
+    const body = JSON.parse(hb?.init?.body ?? "{}") as Record<string, unknown>;
+    expect(body).toMatchObject({
+      version: "0.0.0",
+      fbUserId: "fb-cookie-123",
+      installId: "inst-9",
+    });
+  });
+
+  it("reports fbUserId null when signed out of Facebook", async () => {
+    const { chromeStub, captured } = chromeWithCapture({
+      fbCookie: null,
+      tabs: [RB_TAB],
+      localStore: { installId: "inst-9" },
+    });
+    vi.stubGlobal("chrome", chromeStub);
+
+    await sw.sendHeartbeat();
+
+    const hb = captured.find((m) => m.url?.includes("/extension/heartbeat"));
+    const body = JSON.parse(hb?.init?.body ?? "{}") as Record<string, unknown>;
+    expect(body.fbUserId).toBeNull();
+  });
+
+  it("generates and persists an installId on first use", async () => {
+    const { chromeStub } = chromeWithCapture({ tabs: [RB_TAB] });
+    vi.stubGlobal("chrome", chromeStub);
+
+    const first = await sw.getInstallId();
+    expect(first).toBeTruthy();
+
+    const store = (await chromeStub.storage.local.get("installId")) as {
+      installId?: string;
+    };
+    expect(store.installId).toBe(first);
+    expect(await sw.getInstallId()).toBe(first);
+  });
+
+  it("registers the uninstall URL carrying the install id", async () => {
+    const { chromeStub } = chromeWithCapture({
+      tabs: [RB_TAB],
+      localStore: { installId: "inst-9" },
+    });
+    const urls: string[] = [];
+    chromeStub.runtime.setUninstallURL = vi.fn(async (url: string) => {
+      urls.push(url);
+    });
+    vi.stubGlobal("chrome", chromeStub);
+
+    const onInstalled = bootChrome.runtime.onInstalled.addListener.mock
+      .calls[0][0] as () => void;
+    onInstalled();
+
+    await vi.waitFor(() => expect(urls.length).toBeGreaterThan(0));
+    expect(urls[0]).toBe(
+      "https://rentbamboo.com/api/marketplace/extension/uninstall?installId=inst-9",
+    );
   });
 });

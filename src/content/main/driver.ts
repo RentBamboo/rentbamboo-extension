@@ -217,6 +217,15 @@ export async function runFill(payload: FbPayload, autoPublish = false): Promise<
   const report = makeReport();
   status("filling", "Waiting for Facebook's posting form to load…");
   if (!(await waitForComposer())) {
+    // A session that died mid-fill lands on FB's login page instead of the
+    // composer. Name it precisely so RB's profile ledger marks the account
+    // `signed_out` — "form never loaded" alone would read as a transient.
+    if (/\/login\//.test(location.href)) {
+      report.errors.push("redirected to login");
+      report.step2 = { url: location.href, publishFound: false, skipped: "redirected_to_login" };
+      status("error", "Facebook signed you out — sign back in and try again.");
+      return report;
+    }
     report.errors.push("The Facebook posting form never loaded");
     report.step2 = { url: location.href, publishFound: false, skipped: "composer_not_loaded" };
     status("error", "Facebook's form didn't load. Close the tab and try again — or fill it manually.");
@@ -258,6 +267,30 @@ function watchPublishOutcome(timeoutMs = 8 * 60_000) {
       post({
         type: "rb-publish-outcome",
         outcome: { outcome: "error", message: "identity_verification" },
+      });
+      return;
+    }
+    // Checkpoint / 2FA wall: FB bounced the publish into a "confirm it's you"
+    // flow. The stable message lets RB's profile ledger mark the account
+    // `challenged` so the dashboard can prompt the member to solve it.
+    if (/confirm it'?s you|checkpoint|two-?factor/i.test(bodyText)) {
+      clearInterval(timer);
+      post({
+        type: "rb-publish-outcome",
+        outcome: {
+          outcome: "error",
+          message: "Facebook checkpoint — confirm it's you to continue",
+        },
+      });
+      return;
+    }
+    // The member's session died mid-flow (logged out, or FB force-logged the
+    // tab). RB's ledger marks the profile `signed_out`; the member reconnects.
+    if (href.includes("/login")) {
+      clearInterval(timer);
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "error", message: "redirected to login" },
       });
       return;
     }
