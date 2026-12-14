@@ -1,9 +1,8 @@
 /**
  * The FB rental composer field map and fill primitives.
  *
- * Ported from the verified spike (`fb-extension-spike`), which itself was
- * grounded in `rentbamboo-fb-worker/docs/fb-marketplace-recon.md` (live
- * verified 2026-11-12). Selector conventions:
+ * Ported from the verified spike (`fb-extension-spike`), live-verified
+ * against the composer 2026-11-12. Selector conventions:
  *   - fields wrapped in `label` (class `x78zum5 xh8yej3`)
  *   - comboboxes `[role="combobox"]` with aria-labels; options `[role="option"]`
  *   - photo input `input[type="file"][accept*="image"]`

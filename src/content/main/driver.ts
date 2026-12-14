@@ -14,6 +14,7 @@ import {
   selectAddress,
 } from "./field-map";
 import { detectOutcome, extractItemId } from "./outcome";
+import { classifyLoadBlock } from "./load-block";
 
 const VERSION = "0.1.0";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -217,13 +218,28 @@ export async function runFill(payload: FbPayload, autoPublish = false): Promise<
   const report = makeReport();
   status("filling", "Waiting for Facebook's posting form to load…");
   if (!(await waitForComposer())) {
-    // A session that died mid-fill lands on FB's login page instead of the
-    // composer. Name it precisely so RB's profile ledger marks the account
-    // `signed_out` — "form never loaded" alone would read as a transient.
-    if (/\/login\//.test(location.href)) {
+    // Walls at load: FB can bounce the composer straight into a login page,
+    // an identity check or a checkpoint before any form field mounts. Name
+    // each precisely so RB's profile ledger transitions (signed_out /
+    // identity_wall / challenged) — the generic "form never loaded" carries
+    // no state implication.
+    const block = classifyLoadBlock(location.href, document.body.innerText || "");
+    if (block === "redirected_to_login") {
       report.errors.push("redirected to login");
       report.step2 = { url: location.href, publishFound: false, skipped: "redirected_to_login" };
       status("error", "Facebook signed you out — sign back in and try again.");
+      return report;
+    }
+    if (block === "identity_wall") {
+      report.errors.push("identity_verification");
+      report.step2 = { url: location.href, publishFound: false, skipped: "identity_wall" };
+      status("error", "Facebook needs you to verify your identity before you can post.");
+      return report;
+    }
+    if (block === "checkpoint_wall") {
+      report.errors.push("Facebook checkpoint — confirm it's you to continue");
+      report.step2 = { url: location.href, publishFound: false, skipped: "checkpoint_wall" };
+      status("error", "Facebook is asking you to confirm it's you. Complete the checkpoint, then try again.");
       return report;
     }
     report.errors.push("The Facebook posting form never loaded");

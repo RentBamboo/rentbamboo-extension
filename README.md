@@ -14,7 +14,7 @@ Chrome MV3 extension (Vite + React + TypeScript) that auto-fills Facebook Market
 
 1. Deploy rentbamboo-com as usual.
 2. Set `FB_EXTENSION_ENABLED=true` in the prod environment.
-3. **Cutover note:** the old Go worker (Fly app `rentbamboo-fb-worker`) must be scaled to 0 before flipping the flag, so it can't claim rows the extension should post.
+3. **Cutover note:** the old Go worker (Fly app `rentbamboo-fb-worker`, repo deleted 2026-12-14) is decommissioned — the extension's claim flow is the only poster. No flag flip is needed.
 
 ## Release an update / bug fix
 
