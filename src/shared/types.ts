@@ -32,10 +32,13 @@ export interface FbJob {
   fbItemId?: string | null;
   fbListingUrl?: string | null;
   /**
-   * Opt-in auto-publish: when true, the driver clicks Publish after filling
-   * (creates only, from the alarm loop). Absent/false = assisted publish.
+   * Automation mode from the alarm loop:
+   *   "publish" — fill AND click Publish (auto-post toggle on);
+   *   "draft"   — fill AND click "Save draft", never publish (auto-draft toggle on);
+   *   absent    — assisted publish: fill, stop at Publish, the member clicks.
+   * Mutually exclusive on the backend (both toggles can be off, never both on).
    */
-  autoPublish?: boolean;
+  mode?: "publish" | "draft";
 }
 
 /** A property link row for the Quick links section (from insert-links). */

@@ -347,8 +347,17 @@ describe("bridge contracts", () => {
       type: "rb-fill-job",
       payload: JOB.payload,
       jobId: "L1",
-      autoPublish: undefined,
+      mode: undefined,
     });
+  });
+
+  it("delivers the automation mode to the driver", () => {
+    ctx.startJob({ ...JOB, mode: "draft" });
+    ctx.message({ type: "rb-driver-ready" });
+    const fillJob = ctx.posted.find(
+      (m) => (m as { type?: string }).type === "rb-fill-job",
+    );
+    expect((fillJob as { mode?: string }).mode).toBe("draft");
   });
 
   it("forwards fill reports to the service worker and shows the derived status", async () => {

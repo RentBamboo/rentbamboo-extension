@@ -39,7 +39,10 @@ interface ChromeOptions {
 function makeChrome(opts: ChromeOptions = {}) {
   const local = makeStorage(opts.localStore ?? {});
   const session = makeStorage(opts.activeJob != null ? { activeJob: opts.activeJob } : {});
-  return {
+  /** Every `start-job` message the SW sent to a tab (to assert job.mode). */
+  const sentJobs: Array<{ tabId: number; msg: unknown }> = [];
+  const chromeObj = {
+    __sentJobs: sentJobs,
     storage: { local, session },
     cookies: {
       get: vi.fn(async ({ name }: { name: string }) =>
@@ -55,8 +58,11 @@ function makeChrome(opts: ChromeOptions = {}) {
         url: "https://www.facebook.com/marketplace/create/rental",
       })),
       sendMessage: vi.fn(async (_tabId: number, msg: { type?: string; url?: string }) => {
+        if (msg?.type === "start-job") {
+          sentJobs.push({ tabId: _tabId, msg });
+          return { ok: true, delivered: true };
+        }
         if (msg?.type === "ping") return { ok: true };
-        if (msg?.type === "start-job") return { ok: true, delivered: true };
         if (msg?.type === "rb-fetch") {
           if (msg.url?.includes("/extension/todo")) {
             return { ok: true, status: 200, body: { data: opts.todoResponse } };
@@ -80,6 +86,7 @@ function makeChrome(opts: ChromeOptions = {}) {
     },
     scripting: { executeScript: vi.fn(async () => []) },
   };
+  return chromeObj;
 }
 
 const RB_TAB = { id: 1, url: "https://rentbamboo.com/dashboard", active: true };
@@ -180,6 +187,84 @@ describe("runAutoPublish", () => {
 
     const auto = entries.find((e) => e.event === "auto-publish");
     expect(auto?.attrs).toMatchObject({ claimed: 1 });
+  });
+
+  it("auto-draft groups (autoDraft true) claim and deliver mode 'draft'", async () => {
+    const chrome = makeChrome({
+      fbCookie: "123",
+      tabs: [RB_TAB],
+      todoResponse: {
+        groups: [
+          {
+            teamId: "t1",
+            autoDraft: true,
+            rows: [
+              { listingId: "L1", action: "create", payload: { photos: [] } },
+            ],
+          },
+        ],
+      },
+    });
+    vi.stubGlobal("chrome", chrome);
+    await sw.runAutoPublish();
+
+    const entries = await readLog();
+    expect(entries.filter((e) => e.event === "claim").map((c) => c.attrs.listingId)).toEqual([
+      "L1",
+    ]);
+    const sent = chrome.__sentJobs.find(
+      (s) => ((s.msg as { job?: { listingId?: string } }).job?.listingId) === "L1",
+    );
+    expect(sent).toBeTruthy();
+    expect((sent!.msg as { job?: { mode?: string } }).job?.mode).toBe("draft");
+  });
+
+  it("auto-post groups deliver mode 'publish'", async () => {
+    const chrome = makeChrome({
+      fbCookie: "123",
+      tabs: [RB_TAB],
+      todoResponse: {
+        groups: [
+          {
+            teamId: "t1",
+            autoPublish: true,
+            rows: [
+              { listingId: "L1", action: "create", payload: { photos: [] } },
+            ],
+          },
+        ],
+      },
+    });
+    vi.stubGlobal("chrome", chrome);
+    await sw.runAutoPublish();
+
+    const sent = chrome.__sentJobs.find(
+      (s) => ((s.msg as { job?: { listingId?: string } }).job?.listingId) === "L1",
+    );
+    expect((sent!.msg as { job?: { mode?: string } }).job?.mode).toBe("publish");
+  });
+
+  it("a group with both toggles off is never claimed (assisted only)", async () => {
+    const chrome = makeChrome({
+      fbCookie: "123",
+      tabs: [RB_TAB],
+      todoResponse: {
+        groups: [
+          {
+            teamId: "t1",
+            autoPublish: false,
+            autoDraft: false,
+            rows: [{ listingId: "L1", action: "create", payload: { photos: [] } }],
+          },
+        ],
+      },
+    });
+    vi.stubGlobal("chrome", chrome);
+    await sw.runAutoPublish();
+
+    const entries = await readLog();
+    expect(entries.map((e) => e.event)).not.toContain("claim");
+    expect(chrome.__sentJobs).toHaveLength(0);
   });
 
   it("claims only one team per tick (breaks after the first active job)", async () => {

@@ -319,7 +319,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
       payload: FbJob["payload"];
       fbItemId?: string | null;
       fbListingUrl?: string | null;
-      autoPublish?: boolean;
+      mode?: "publish" | "draft";
     };
   } | null;
 
@@ -523,7 +523,7 @@ async function handlePostListing(
     payload: FbJob["payload"];
     fbItemId?: string | null;
     fbListingUrl?: string | null;
-    autoPublish?: boolean;
+    mode?: "publish" | "draft";
   },
   cap?: { postedToday: number; maxPerDay: number },
 ): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
@@ -568,9 +568,9 @@ async function handlePostListing(
     fbItemId: row.fbItemId,
     fbListingUrl: row.fbListingUrl,
   };
-  // Thread the opt-in flag through to the driver; the popup passes nothing for
-  // now, so the assisted-publish path stays `autoPublish: false`.
-  job.autoPublish = row.autoPublish === true;
+  // Thread the automation mode through to the driver; the popup passes
+  // nothing for now, so the assisted-publish path stays mode-less.
+  job.mode = row.mode;
 
   const wait = await waitForBridge(tabId);
   await log(wait.ok ? "info" : "warn", "bridge-wait", {
@@ -908,6 +908,7 @@ interface TodoRow {
 interface TodoGroup {
   teamId: string;
   autoPublish?: boolean;
+  autoDraft?: boolean;
   rows?: TodoRow[];
   /** Backend-reported daily posting counts — displayed and used as the
    * client-side cap backstop (the backend feed remains authoritative). */
@@ -919,11 +920,12 @@ interface TodoGroup {
 let autoPublishInFlight = false;
 
 /**
- * The opt-in auto-publish loop: for every team whose account has
- * `autoPublish === true`, claim the oldest due `create` row and hand it to the
- * same claim → fill → publish path the popup uses. Creates only — edits and
- * removals stay human-assisted. Any missing precondition (a job already
- * active, FB signed out, no RB tab) is a quiet no-op, not an error.
+ * The opt-in automation alarm loop: for every team whose account has
+ * `autoPublish === true` (auto-post) or `autoDraft === true` (auto-draft),
+ * claim the oldest due `create` row and hand it to the
+ * same claim → fill → publish/draft path the popup uses. Creates only —
+ * edits and removals stay human-assisted. Any missing precondition (a job
+ * already active, FB signed out, no RB tab) is a quiet no-op, not an error.
  */
 export async function runAutoPublish(): Promise<void> {
   if (autoPublishInFlight) return;
@@ -953,7 +955,11 @@ export async function runAutoPublish(): Promise<void> {
     const dupBlocked = await getDupBlocked();
     let claimed = 0;
     for (const group of groups) {
-      if (group.autoPublish !== true) continue;
+      // Automation mode: auto-post (click Publish) or auto-draft (click
+      // "Save draft"). Mutually exclusive on the backend; neither = assisted
+      // publish only (no alarm work).
+      const mode = group.autoPublish === true ? "publish" : group.autoDraft === true ? "draft" : null;
+      if (!mode) continue;
       // Skip teams already at their daily cap — quiet no-op, not an error.
       // (handlePostListing also refuses, so this only avoids noisy warn logs
       // every tick while a capped team still has rows in the feed.)
@@ -980,7 +986,7 @@ export async function runAutoPublish(): Promise<void> {
         continue;
       }
       const res = await handlePostListing(
-        { ...row, autoPublish: true },
+        { ...row, mode },
         group.maxPerDay != null
           ? { postedToday: group.postedToday ?? 0, maxPerDay: group.maxPerDay }
           : undefined,

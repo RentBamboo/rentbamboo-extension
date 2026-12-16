@@ -200,6 +200,74 @@ function clickPublish(): boolean {
 }
 
 /**
+ * Find the "Save draft" control on the review step and click it, unless it's
+ * disabled. Auto-draft mode only — the assisted path never calls this.
+ */
+function clickSaveDraft(): boolean {
+  const btn = Array.from(document.querySelectorAll<HTMLElement>('[role="button"],button,[role="link"]')).find(
+    (b) => /save (a )?draft/i.test(b.textContent || ""),
+  );
+  if (!btn || btn.getAttribute("aria-disabled") === "true") return false;
+  btn.click();
+  return true;
+}
+
+/**
+ * After the member/auto-draft clicks "Save draft", FB confirms with a toast
+ * ("Draft saved") or lands on the drafts/selling page. Watch for that and
+ * report `draft_saved` so RB retires the row ("Draft on Facebook"). Also
+ * catches walls, same as the publish watcher. Timeout → error so the backoff
+ * requeues the row instead of silently dropping it.
+ */
+function watchDraftOutcome(timeoutMs = 2 * 60_000) {
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const href = location.href;
+    const bodyText = document.body.innerText || "";
+
+    if (/confirm (your )?identity|verify (your )?identity|upload (your )?(id|i\.?d\.?)/i.test(bodyText)) {
+      clearInterval(timer);
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "error", message: "identity_verification" },
+      });
+      return;
+    }
+    if (/confirm it'?s you|checkpoint|two-?factor/i.test(bodyText)) {
+      clearInterval(timer);
+      post({
+        type: "rb-publish-outcome",
+        outcome: {
+          outcome: "error",
+          message: "Facebook checkpoint — confirm it's you to continue",
+        },
+      });
+      return;
+    }
+    if (
+      /draft (has been |was )?saved|saved (to|as a) draft|your draft/i.test(bodyText) ||
+      /\/(marketplace\/you\/selling|marketplace\/drafts|sell\/drafts)/i.test(href)
+    ) {
+      clearInterval(timer);
+      status("published", "Draft saved ✓ — publish it from the Facebook app.");
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "draft_saved" },
+      });
+      return;
+    }
+    if (Date.now() - startedAt > timeoutMs) {
+      clearInterval(timer);
+      status("warn", "Draft not detected — the listing will be offered again.");
+      post({
+        type: "rb-publish-outcome",
+        outcome: { outcome: "error", message: "draft_not_detected_timeout" },
+      });
+    }
+  }, 2000);
+}
+
+/**
  * Wait until FB's composer form has actually mounted, then hold a settle
  * window so the page finishes loading. The bridge delivers the job at
  * document_idle — without this the fill starts on a page whose fields don't
@@ -220,7 +288,7 @@ async function waitForComposer(): Promise<boolean> {
   return false;
 }
 
-export async function runFill(payload: FbPayload, autoPublish = false): Promise<FillReport> {
+export async function runFill(payload: FbPayload, mode?: "publish" | "draft"): Promise<FillReport> {
   const report = makeReport();
   status("filling", "Waiting for Facebook's posting form to load…");
   if (!(await waitForComposer())) {
@@ -267,10 +335,14 @@ export async function runFill(payload: FbPayload, autoPublish = false): Promise<
   }
   await fillCreate(payload, report);
   await clickNextAndDetect(report);
-  if (autoPublish && report.step2.publishFound) {
+  if (mode === "publish" && report.step2.publishFound) {
     status("filling", "Auto-publish: clicking Publish…");
     clickPublish();
     watchPublishOutcome();
+  } else if (mode === "draft" && report.step2.publishFound) {
+    status("filling", "Auto-draft: clicking Save draft…");
+    clickSaveDraft();
+    watchDraftOutcome();
   }
   return report;
 }
@@ -392,15 +464,16 @@ window.addEventListener("message", (ev) => {
     return;
   }
   if (msg.type !== "rb-fill-job") return;
-  const autoPublish = msg.autoPublish === true;
-  runFill(msg.payload, autoPublish)
+  const mode = msg.mode === "draft" ? "draft" : msg.mode === "publish" ? "publish" : undefined;
+  runFill(msg.payload, mode)
     .then((report) => {
       post({ type: "rb-fill-report", report });
-      // Assisted publish: watch for the member's Publish click. In auto mode
-      // `runFill` already clicked Publish and started its own watcher. Skips
-      // are fatal for the fill (address unresolved, composer never loaded) —
-      // don't start a 20-minute watcher on a form that won't publish.
-      if (!report.addressUnresolved && !autoPublish && !report.step2?.skipped) watchPublishOutcome();
+      // Assisted publish: watch for the member's Publish click. In auto modes
+      // `runFill` already clicked Publish / Save draft and started its own
+      // watcher. Skips are fatal for the fill (address unresolved, composer
+      // never loaded) — don't start a 20-minute watcher on a form that won't
+      // publish.
+      if (!report.addressUnresolved && !mode && !report.step2?.skipped) watchPublishOutcome();
     })
     .catch((e) => {
       status("error", `Fill crashed: ${errMsg(e)}`);
