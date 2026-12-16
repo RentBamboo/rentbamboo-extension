@@ -241,10 +241,10 @@ export async function claim(listingId: string, fbUserId: string) {
   return r;
 }
 
-export async function release(listingId: string) {
+export async function release(listingId: string, reason?: string) {
   const r = await rb<unknown>("/api/marketplace/extension/release", {
     method: "POST",
-    body: JSON.stringify({ listingId }),
+    body: JSON.stringify(reason ? { listingId, reason } : { listingId }),
   });
   await log(r.ok ? "info" : "warn", "release", {
     listingId,
@@ -605,7 +605,12 @@ async function handlePostListing(
   }
 }
 
-/** Prefer an existing composer tab, else any FB tab, else create one. */
+/**
+ * Prefer an existing composer tab; otherwise open a fresh one. NEVER
+ * navigate an arbitrary facebook.com tab — that hijacks the member's live
+ * FB session mid-activity (ban risk) and the member closes the surprised
+ * tab, which releases the claim seconds after it was made.
+ */
 async function findOrCreateFbTab(): Promise<number> {
   const tabs = await chrome.tabs.query({});
   const composer = tabs.find(
@@ -614,13 +619,6 @@ async function findOrCreateFbTab(): Promise<number> {
   if (composer) {
     await chrome.tabs.update(composer.id!, { url: FB_COMPOSER_URL, active: true });
     return composer.id!;
-  }
-  const fbTab = tabs.find(
-    (t) => t.id != null && (t.url ?? "").includes("facebook.com"),
-  );
-  if (fbTab) {
-    await chrome.tabs.update(fbTab.id!, { url: FB_COMPOSER_URL, active: true });
-    return fbTab.id!;
   }
   const tab = await chrome.tabs.create({ url: FB_COMPOSER_URL, active: true });
   return tab.id!;
@@ -849,7 +847,7 @@ async function handleRelease(listingId: string) {
   const active = await getActive();
   if (!active) return { ok: true };
   if (listingId && active.listingId !== listingId) return { ok: true };
-  const r = await release(active.listingId);
+  const r = await release(active.listingId, "manual");
   if (r.ok) {
     await setActive(null);
     return { ok: true };
@@ -869,7 +867,7 @@ async function handleRelease(listingId: string) {
  * can release it later (a failed release must never silently strand the row).
  */
 async function tryReleaseActive(active: ActiveJob, trigger: string): Promise<boolean> {
-  const r = await release(active.listingId);
+  const r = await release(active.listingId, trigger);
   if (r.ok) {
     await setActive(null);
     return true;

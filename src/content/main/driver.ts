@@ -30,7 +30,13 @@ const status = (state: string, text: string) => post({ type: "rb-status", state,
  */
 const COMPOSER_POLL_MS = 750;
 const COMPOSER_SETTLE_MS = 5_000;
-const COMPOSER_TIMEOUT_MS = 30_000;
+/**
+ * FB's rental composer can take a long time on first mount (heavy lazy
+ * chunks, slow networks). 30s was cutting fills off before the form
+ * appeared; the extra headroom is cheaper than a failed fill report and a
+ * backoff cycle.
+ */
+const COMPOSER_TIMEOUT_MS = 45_000;
 
 /** Jittered pause so field fills don't fire back-to-back like a bot. */
 const humanPause = (min = 300, max = 800) => sleep(min + Math.random() * (max - min));
@@ -223,6 +229,18 @@ export async function runFill(payload: FbPayload, autoPublish = false): Promise<
     // each precisely so RB's profile ledger transitions (signed_out /
     // identity_wall / challenged) — the generic "form never loaded" carries
     // no state implication.
+    const probe = composerSentinelsReady();
+    post({
+      type: "rb-log",
+      level: "warn",
+      event: "composer-timeout",
+      message: "The Facebook posting form never loaded",
+      attrs: {
+        href: location.href,
+        missing: probe.missing.join(",") || "none",
+        body: (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 240),
+      },
+    });
     const block = classifyLoadBlock(location.href, document.body.innerText || "");
     if (block === "redirected_to_login") {
       report.errors.push("redirected to login");
