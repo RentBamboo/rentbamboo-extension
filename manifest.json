@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RentBamboo",
-  "description": "The RentBamboo browser companion — fills your posting flows for you; you review and click Publish.",
+  "description": "Posts your RentBamboo rental listings to Facebook Marketplace automatically or as drafts for your approval.",
   "permissions": ["cookies", "storage", "tabs", "alarms", "scripting"],
   "host_permissions": [
     "https://rentbamboo.com/*",
