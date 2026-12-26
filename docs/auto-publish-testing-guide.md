@@ -21,7 +21,11 @@ stopping at the Publish button, the extension fills the composer, clicks
    Then `chrome://extensions` → enable **Developer mode** → **Load unpacked** →
    select the `dist/` folder.
 3. **In that same Chrome:** signed into **Facebook**, and a **RentBamboo tab**
-   open + signed in (the extension routes all its API calls through that tab).
+   open + signed in **at least once**. On the first API call the extension
+   exchanges that session for an install token (`rbExtToken`) and then calls
+   RentBamboo directly — after that one visit it can run unattended with no
+   RentBamboo tab open. If the token is rotated (401), it re-bootstraps when a
+   RentBamboo tab is available and otherwise falls back to the tab bridge.
 
 > If you point the extension at a local backend, tick **Use local RentBamboo**
 > in the popup's **Developer** panel.
@@ -82,7 +86,9 @@ in a second window to see each `auto-publish` step.
 
 - Runs **only while Chrome is open** — it's a foreground-browser worker, not a
   24/7 server.
-- Needs an **open RentBamboo tab** (the API path rides it). No tab → quiet no-op.
+- Needs a **RentBamboo sign-in once** with an open RentBamboo tab to mint the
+  install token; after that no RentBamboo tab is required until the token is
+  rotated/revoked and needs a re-bootstrap. No token + no tab → quiet no-op.
 - **Creates only** — edits/removals stay human-assisted.
 - A member with **multiple** auto-publish teams posts **one per minute** (one
   job at a time).

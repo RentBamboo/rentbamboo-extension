@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearLog, log, readLog } from "./log";
+import {
+  clearLog,
+  log,
+  readLog,
+  sendLogToRb,
+  setRbClient,
+  uploadLogOnceForJob,
+} from "./log";
 
 type LocalStore = Record<string, unknown>;
 
@@ -71,5 +78,86 @@ describe("log ring buffer", () => {
     await log("warn", "b");
     await clearLog();
     expect(await readLog()).toEqual([]);
+  });
+});
+
+describe("log upload", () => {
+  let posts: Array<{ path: string; body: Record<string, unknown> }>;
+
+  beforeEach(() => {
+    vi.stubGlobal("chrome", makeChrome());
+    posts = [];
+    setRbClient(async (path, init) => {
+      posts.push({
+        path,
+        body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      });
+      return { ok: true, status: 200, data: null };
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("auto-uploads once per listing job and skips duplicates", async () => {
+    await log("warn", "fill-report", { listingId: "L1", errors: ["boom"] });
+
+    const first = await uploadLogOnceForJob("L1", "fill_error");
+    expect(first).toMatchObject({ uploaded: true, ok: true });
+    const logPosts = () =>
+      posts.filter((p) => p.path === "/api/marketplace/extension/log");
+    const afterFirst = logPosts().length;
+    expect(afterFirst).toBeGreaterThan(0);
+
+    const second = await uploadLogOnceForJob("L1", "watchdog_timeout");
+    expect(second).toMatchObject({ uploaded: false, skipped: "already-uploaded" });
+    expect(logPosts().length).toBe(afterFirst);
+
+    const other = await uploadLogOnceForJob("L2", "fill_error");
+    expect(other.uploaded).toBe(true);
+    expect(logPosts().length).toBeGreaterThan(afterFirst);
+  });
+
+  it("manual sendLogToRb still uploads after an automatic upload", async () => {
+    await log("warn", "fill-report", { listingId: "L1", errors: ["boom"] });
+    await uploadLogOnceForJob("L1", "fill_error");
+    const afterAuto = posts.filter(
+      (p) => p.path === "/api/marketplace/extension/log",
+    ).length;
+    const manual = await sendLogToRb();
+    expect(manual.ok).toBe(true);
+    expect(
+      posts.filter((p) => p.path === "/api/marketplace/extension/log").length,
+    ).toBeGreaterThan(afterAuto);
+  });
+
+  it("includes listingId top-level and redacts secrets/tokens", async () => {
+    await log("error", "diag", {
+      listingId: "L9",
+      token: "super-secret-token",
+      authorization: "Bearer abc.def.ghi",
+      url: "https://www.facebook.com/marketplace/create/rental?token=secret123&ok=1",
+      nested: { password: "hunter2" },
+    });
+    await sendLogToRb();
+
+    const post = posts.find(
+      (p) =>
+        p.path === "/api/marketplace/extension/log" && p.body.event === "diag",
+    );
+    expect(post).toBeTruthy();
+    expect(post?.body.listingId).toBe("L9");
+    const serialized = JSON.stringify(post?.body);
+    expect(serialized).not.toContain("super-secret-token");
+    expect(serialized).not.toContain("secret123");
+    expect(serialized).not.toContain("abc.def.ghi");
+    expect(serialized).not.toContain("hunter2");
+    expect(serialized).toContain("[redacted]");
+    const attrs = post?.body.attrs as Record<string, unknown>;
+    expect(attrs.token).toBe("[redacted]");
+    expect(attrs.authorization).toBe("[redacted]");
+    expect(typeof attrs.nested).toBe("string");
+    expect(String(post?.body.message).length).toBeGreaterThan(0);
   });
 });

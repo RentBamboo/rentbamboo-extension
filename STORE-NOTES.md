@@ -1,6 +1,6 @@
 # Chrome Web Store listing notes
 
-**Current version:** 0.5.11
+**Current version:** 0.5.12
 
 ## Name
 
@@ -9,6 +9,14 @@ RentBamboo — Facebook Marketplace
 ## Description
 
 Post your RentBamboo rental listings to Facebook Marketplace in one click. The extension fills Facebook's rental composer with the listing's details and photos from your RentBamboo posting queue, on your own logged-in Facebook session. You review and click Publish yourself — or, if your team turns on **Automatic Facebook posting** or **Facebook draft creation** in RentBamboo, the extension runs unattended: it publishes listings automatically, or saves them as drafts in your Facebook account for you to publish from the Facebook app. Built for property managers who list on RentBamboo.
+
+## What changed in 0.5.12
+
+- **Unattended API auth:** after one visit with an open, signed-in RentBamboo tab, the extension saves an install token and calls RentBamboo directly — automatic posting/drafting now runs with no RentBamboo tab open. If the token is rotated or rejected (401), it clears the token and re-bootstraps once through an open RentBamboo tab, falling back to the tab bridge when needed.
+- **Stalled-fill watchdog:** once a fill job is handed to the composer tab, the extension expects a fill report/outcome within 100 seconds. If none arrives it uploads a redacted diagnostics snapshot, reports an explicit `driver_no_response` / `composer_stalled` error to RentBamboo, and clears the active job instead of leaving it to a silent claim-TTL release.
+- **Driver handshake timeout:** if the Facebook page's driver never announces readiness, the bridge reports `driver_no_response` after 20 seconds and releases the pending job instead of holding it forever.
+- **Automatic failure diagnostics:** failed fills/outcomes upload the local diagnostic log once per listing automatically (secrets/tokens redacted); the manual "Send log to RB" action still works.
+- **Telemetry wiring:** job team/account ids are threaded through popup and auto-publish launches, and log uploads include the listing id.
 
 ## What changed in 0.5.11
 
@@ -20,7 +28,7 @@ Post your RentBamboo rental listings to Facebook Marketplace in one click. The e
 ## Permission justifications
 
 - **cookies** — read the logged-in Facebook account id so listings are attributed to the correct member.
-- **storage** — save extension settings and the local log buffer.
+- **storage** — save extension settings, the install API token, the local log buffer, and the failure-diagnostics upload dedupe list.
 - **tabs** — manage the composer tab the extension opens and fills.
 - **alarms** — presence heartbeat, auto-post/auto-draft loop, and pending-handoff retries on a schedule.
 - **scripting** — inject the RentBamboo bridge into RentBamboo tabs.
@@ -28,9 +36,9 @@ Post your RentBamboo rental listings to Facebook Marketplace in one click. The e
 ## Host permissions
 
 - `facebook.com` domains — fill the rental composer on the member's own logged-in session.
-- `rentbamboo.com` — read the member's posting queue.
+- `rentbamboo.com` — read the member's posting queue and call the extension API directly with the install token.
 - `utfs.io` — download listing photos.
 
 ## Privacy disclosure
 
-The extension sends data only to RentBamboo's API and loads listing photos from RentBamboo's CDN. No third-party trackers. Logs stay in local storage unless the user sends them to RentBamboo (via the popup's "Send log to RB"). Automation is off by default and only runs for accounts whose team explicitly enabled it.
+The extension sends data only to RentBamboo's API and loads listing photos from RentBamboo's CDN. No third-party trackers. Logs stay in local storage, except that a failure automatically uploads a redacted diagnostic log (tokens/secrets stripped) to RentBamboo once per listing, and the user can also send them manually via the popup's "Send log to RB". The install token is stored locally in Chrome extension storage and only sent to RentBamboo. Automation is off by default and only runs for accounts whose team explicitly enabled it.

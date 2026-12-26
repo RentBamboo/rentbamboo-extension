@@ -389,4 +389,41 @@ describe("bridge contracts", () => {
     });
     expect(ctx.body.textContent).toBe("Published ✓ — RentBamboo has been updated.");
   });
+
+  it("reports driver_no_response and clears pendingJob when the driver never announces", async () => {
+    ctx.startJob(JOB);
+    expect(ctx.posted).toContainEqual({ type: "rb-driver-ping" });
+
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    const fillReport = ctx.sent.find(
+      (m) => (m as { type?: string }).type === "fill-report",
+    ) as { report?: FillReport } | undefined;
+    expect(fillReport?.report?.errors).toEqual(["driver_no_response"]);
+    expect(fillReport?.report?.step2?.skipped).toBe("driver_no_response");
+    expect(
+      ctx.sent.some(
+        (m) =>
+          (m as { type?: string }).type === "rb-log" &&
+          (m as { event?: string }).event === "driver-timeout",
+      ),
+    ).toBe(true);
+    expect(ctx.body.textContent).toContain("didn't respond");
+
+    // A late driver announcement must not deliver the timed-out job.
+    ctx.message({ type: "rb-driver-ready" });
+    expect(
+      ctx.posted.some((m) => (m as { type?: string }).type === "rb-fill-job"),
+    ).toBe(false);
+  });
+
+  it("does not time out when the driver announces before the deadline", async () => {
+    ctx.startJob(JOB);
+    ctx.message({ type: "rb-driver-ready" });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(
+      ctx.sent.some((m) => (m as { type?: string }).type === "fill-report"),
+    ).toBe(false);
+  });
 });

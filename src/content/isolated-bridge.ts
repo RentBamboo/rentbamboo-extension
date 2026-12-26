@@ -295,11 +295,63 @@ closeBtn.addEventListener("click", (ev) => {
 
 /* ── bridge ─────────────────────────────────────────────────────── */
 
+/**
+ * If `start-job` is accepted while the MAIN-world driver hasn't announced
+ * `rb-driver-ready`, don't hold the job forever: report an explicit failure
+ * (and clear pendingJob) after this window. Well under the service worker's
+ * fill watchdog so the failure lands as a normal fill report.
+ */
+const DRIVER_READY_TIMEOUT_MS = 20_000;
+
 let pendingJob: FbJob | null = null;
 let driverReady = false;
+let driverReadyTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearDriverReadyTimer() {
+  if (driverReadyTimer !== undefined) {
+    clearTimeout(driverReadyTimer);
+    driverReadyTimer = undefined;
+  }
+}
+
+function failPendingDriver(timeoutMs: number) {
+  driverReadyTimer = undefined;
+  const job = pendingJob;
+  if (!job || driverReady) return;
+  pendingJob = null;
+  setStatus(
+    "error",
+    "Facebook's posting form didn't respond — reload the tab and try again.",
+  );
+  const report: FillReport = {
+    version: "0.1.0",
+    steps: [],
+    errors: ["driver_no_response"],
+    next: { found: false, ariaDisabled: null },
+    step2: { url: location.href, publishFound: false, skipped: "driver_no_response" },
+    addressUnresolved: false,
+  };
+  chrome.runtime
+    .sendMessage({ type: "rb-log", level: "warn", event: "driver-timeout", attrs: {
+      listingId: job.listingId,
+      url: location.href,
+      stage: "awaiting-driver",
+      timeoutMs,
+    } })
+    .catch(() => {});
+  chrome.runtime
+    .sendMessage({ type: "fill-report", report })
+    .then((res: { ok?: boolean } | undefined) => {
+      if (!res || !res.ok) {
+        setStatus("error", "RentBamboo couldn't record the fill result.");
+      }
+    })
+    .catch(() => {});
+}
 
 function deliverJob() {
   if (pendingJob && driverReady) {
+    clearDriverReadyTimer();
     post({
       type: "rb-fill-job",
       payload: pendingJob.payload,
@@ -316,6 +368,7 @@ window.addEventListener("message", (ev) => {
   if (!msg) return;
   if (msg.type === "rb-driver-ready") {
     driverReady = true;
+    clearDriverReadyTimer();
     deliverJob();
   } else if (msg.type === "rb-status") {
     setStatus(msg.state, msg.text);
@@ -409,15 +462,32 @@ try {
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   const m = msg as { type?: string; job?: FbJob } | null;
   if (m?.type === "start-job" && m.job) {
+    clearDriverReadyTimer();
     showPopover = true;
     dismissed = false;
     everExpanded = false;
     pendingJob = m.job;
     setStatus("filling", "Starting the fill…");
     deliverJob();
-    // The driver may not have announced yet (startup race): ask it.
-    if (!driverReady) post({ type: "rb-driver-ping" });
+    // The driver may not have announced yet (startup race): ask it, and arm
+    // a timeout so a missing driver reports a failure instead of holding the
+    // job forever.
+    if (!driverReady) {
+      post({ type: "rb-driver-ping" });
+      driverReadyTimer = setTimeout(
+        () => failPendingDriver(DRIVER_READY_TIMEOUT_MS),
+        DRIVER_READY_TIMEOUT_MS,
+      );
+    }
     sendResponse({ ok: true, delivered: driverReady });
+    return false;
+  }
+  if (m?.type === "bridge-status") {
+    sendResponse({
+      ok: true,
+      driverReady,
+      pendingJobId: pendingJob?.listingId ?? null,
+    });
     return false;
   }
   if (m?.type === "ping") {

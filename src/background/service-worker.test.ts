@@ -1,5 +1,16 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { FbJob, FillReport } from "../shared/types";
+
+const TEST_PAYLOAD = { photos: [] } as unknown as FbJob["payload"];
 import { readLog } from "./log";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
 
 type LocalStore = Record<string, unknown>;
 
@@ -34,6 +45,18 @@ interface ChromeOptions {
   todoResponse?: unknown;
   /** Seed chrome.storage.local (e.g. the duplicate-blocked registry). */
   localStore?: Record<string, unknown>;
+  /** Simulate the token bootstrap bridge response (unset = old backend: no token). */
+  tokenResponse?: { ok: boolean; status: number; body: unknown };
+  /** What the bridge returns for start-job's `delivered` (driver ready) flag. */
+  driverReady?: boolean;
+  /** Force bridge-status probe's driverReady (defaults to `driverReady`). */
+  bridgeDriverReady?: boolean;
+  /** Override rb-fetch response for non-todo / non-token URLs. */
+  apiResponse?: (url: string, init?: { method?: string; body?: string }) => {
+    ok: boolean;
+    status: number;
+    body: unknown;
+  };
 }
 
 function makeChrome(opts: ChromeOptions = {}) {
@@ -41,8 +64,16 @@ function makeChrome(opts: ChromeOptions = {}) {
   const session = makeStorage(opts.activeJob != null ? { activeJob: opts.activeJob } : {});
   /** Every `start-job` message the SW sent to a tab (to assert job.mode). */
   const sentJobs: Array<{ tabId: number; msg: unknown }> = [];
+  /** Every rb-fetch the SW sent through a tab bridge. */
+  const fetches: Array<{
+    tabId: number;
+    url: string;
+    init?: { method?: string; body?: string };
+  }> = [];
+  const driverReady = opts.driverReady ?? true;
   const chromeObj = {
     __sentJobs: sentJobs,
+    __fetches: fetches,
     storage: { local, session },
     cookies: {
       get: vi.fn(async ({ name }: { name: string }) =>
@@ -57,20 +88,43 @@ function makeChrome(opts: ChromeOptions = {}) {
         id,
         url: "https://www.facebook.com/marketplace/create/rental",
       })),
-      sendMessage: vi.fn(async (_tabId: number, msg: { type?: string; url?: string }) => {
-        if (msg?.type === "start-job") {
-          sentJobs.push({ tabId: _tabId, msg });
-          return { ok: true, delivered: true };
-        }
-        if (msg?.type === "ping") return { ok: true };
-        if (msg?.type === "rb-fetch") {
-          if (msg.url?.includes("/extension/todo")) {
-            return { ok: true, status: 200, body: { data: opts.todoResponse } };
+      sendMessage: vi.fn(
+        async (
+          _tabId: number,
+          msg: { type?: string; url?: string; init?: { method?: string; body?: string } },
+        ) => {
+          if (msg?.type === "start-job") {
+            sentJobs.push({ tabId: _tabId, msg });
+            return { ok: true, delivered: driverReady };
           }
-          return { ok: true, status: 200, body: { data: {} } };
-        }
-        return undefined;
-      }),
+          if (msg?.type === "ping") return { ok: true };
+          if (msg?.type === "bridge-status") {
+            return {
+              ok: true,
+              driverReady: opts.bridgeDriverReady ?? driverReady,
+              pendingJobId: null,
+            };
+          }
+          if (msg?.type === "rb-fetch") {
+            fetches.push({ tabId: _tabId, url: msg.url ?? "", init: msg.init });
+            if (msg.url?.includes("/extension/token")) {
+              return (
+                opts.tokenResponse ?? {
+                  ok: true,
+                  status: 200,
+                  body: { message: "OK", status: 200, data: {} },
+                }
+              );
+            }
+            if (msg.url?.includes("/extension/todo")) {
+              return { ok: true, status: 200, body: { data: opts.todoResponse } };
+            }
+            if (opts.apiResponse) return opts.apiResponse(msg.url ?? "", msg.init);
+            return { ok: true, status: 200, body: { data: {} } };
+          }
+          return undefined;
+        },
+      ),
       onRemoved: { addListener: vi.fn() },
     },
     runtime: {
@@ -103,6 +157,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -159,13 +214,13 @@ describe("runAutoPublish", () => {
                 {
                   listingId: "L1-oldest",
                   action: "create",
-                  payload: { photos: [] },
+                  payload: TEST_PAYLOAD,
                   scheduledAt: "2026-01-01T00:00:00Z",
                 },
                 {
                   listingId: "L1-newer",
                   action: "create",
-                  payload: { photos: [] },
+                  payload: TEST_PAYLOAD,
                   scheduledAt: "2026-01-02T00:00:00Z",
                 },
               ],
@@ -488,5 +543,366 @@ describe("telemetry (heartbeat v2)", () => {
     expect(urls[0]).toBe(
       "https://rentbamboo.com/api/marketplace/extension/uninstall?installId=inst-9",
     );
+  });
+});
+
+describe("install token auth (direct API without an RB tab)", () => {
+  it("token present: direct fetch works with no RentBamboo tab open", async () => {
+    const chromeStub = makeChrome({
+      localStore: { rbExtToken: "tok-1" },
+      tabs: [],
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ message: "OK", status: 200, data: { listingId: "L1" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { listingId: "L1" } });
+    expect(chromeStub.tabs.query).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://rentbamboo.com/api/marketplace/extension/state");
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok-1" });
+  });
+
+  it("no token + RB tab: bootstraps a token once via the bridge, then uses direct fetch", async () => {
+    const chromeStub = makeChrome({
+      tabs: [RB_TAB],
+      tokenResponse: {
+        ok: true,
+        status: 200,
+        body: { message: "OK", status: 200, data: { token: "tok-boot" } },
+      },
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ message: "OK", status: 200, data: { ok: true } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { ok: true } });
+    const store = (await chromeStub.storage.local.get("rbExtToken")) as {
+      rbExtToken?: string;
+    };
+    expect(store.rbExtToken).toBe("tok-boot");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/api/marketplace/extension/state");
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok-boot" });
+    // Token came through the RB-tab bridge POST; the state call did not.
+    expect(
+      chromeStub.__fetches.some(
+        (f) =>
+          f.url.includes("/api/marketplace/extension/token") &&
+          f.init?.method === "POST",
+      ),
+    ).toBe(true);
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/state"),
+      ),
+    ).toBe(false);
+  });
+
+  it("401 on direct fetch clears the token and falls back to the RB-tab bridge", async () => {
+    const chromeStub = makeChrome({
+      localStore: { rbExtToken: "tok-stale" },
+      tabs: [RB_TAB],
+      tokenResponse: { ok: false, status: 404, body: { message: "Not found", data: null } },
+      apiResponse: () => ({
+        ok: true,
+        status: 200,
+        body: { message: "OK", status: 200, data: { value: 42 } },
+      }),
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { value: 42 } });
+    const store = (await chromeStub.storage.local.get("rbExtToken")) as {
+      rbExtToken?: string;
+    };
+    expect(store.rbExtToken).toBeUndefined();
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/token"),
+      ),
+    ).toBe(true);
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/state"),
+      ),
+    ).toBe(true);
+  });
+
+  it("401 on direct fetch re-bootstraps a fresh token once and retries directly", async () => {
+    const chromeStub = makeChrome({
+      localStore: { rbExtToken: "tok-stale" },
+      tabs: [RB_TAB],
+      tokenResponse: {
+        ok: true,
+        status: 200,
+        body: { message: "OK", status: 200, data: { token: "tok-fresh" } },
+      },
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "OK", status: 200, data: { value: 7 } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { value: 7 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(secondInit.headers).toMatchObject({ Authorization: "Bearer tok-fresh" });
+    const store = (await chromeStub.storage.local.get("rbExtToken")) as {
+      rbExtToken?: string;
+    };
+    expect(store.rbExtToken).toBe("tok-fresh");
+    // No state call through the bridge — retry succeeded directly.
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/state"),
+      ),
+    ).toBe(false);
+  });
+
+  it("no token + no RB tab: returns no-rb-tab without fetching", async () => {
+    const chromeStub = makeChrome({ tabs: [] });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: false, reason: "no-rb-tab" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("fill watchdog", () => {
+  const okReport: FillReport = {
+    version: "0.1.0",
+    steps: [],
+    errors: [],
+    next: { found: true, ariaDisabled: null },
+    step2: { url: "https://www.facebook.com/marketplace/create/rental", publishFound: true },
+    addressUnresolved: false,
+  };
+
+  it("fires when no fill report arrives, uploads diagnostics, reports and clears the active job", async () => {
+    vi.useFakeTimers();
+    const chromeStub = makeChrome({ fbCookie: "123", tabs: [RB_TAB], driverReady: true });
+    vi.stubGlobal("chrome", chromeStub);
+
+    const res = await sw.handlePostListing({
+      listingId: "L1",
+      action: "create",
+      payload: TEST_PAYLOAD,
+      teamId: "t1",
+      accountId: "a1",
+    });
+    expect(res.ok).toBe(true);
+    const sentJob = chromeStub.__sentJobs[0].msg as {
+      job: { teamId: string; accountId: string };
+    };
+    expect(sentJob.job).toMatchObject({ teamId: "t1", accountId: "a1" });
+
+    await vi.advanceTimersByTimeAsync(sw.FILL_WATCHDOG_MS);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const entries = await readLog();
+    const diag = entries.find((e) => e.event === "fill-watchdog-timeout");
+    expect(diag).toBeTruthy();
+    expect(diag?.attrs).toMatchObject({
+      listingId: "L1",
+      jobId: "L1",
+      driverReady: true,
+      url: "https://www.facebook.com/marketplace/create/rental",
+      stage: "filling",
+      error: "composer_stalled",
+    });
+    expect(String(diag?.attrs.errors)).toContain("composer_stalled");
+    expect(
+      entries.some(
+        (e) =>
+          e.event === "report" &&
+          e.attrs.listingId === "L1" &&
+          (e.attrs.outcome as { outcome?: string; message?: string })?.outcome === "error" &&
+          (e.attrs.outcome as { message?: string })?.message === "composer_stalled",
+      ),
+    ).toBe(true);
+    expect(
+      entries.some((e) => e.event === "log-auto-upload" && e.attrs.listingId === "L1"),
+    ).toBe(true);
+    expect(
+      chromeStub.__fetches.some((f) => f.url.includes("/api/marketplace/extension/log")),
+    ).toBe(true);
+    const after = (await chromeStub.storage.session.get("activeJob")) as {
+      activeJob?: unknown;
+    };
+    expect(after.activeJob ?? null).toBeNull();
+  });
+
+  it("reports driver_no_response when the bridge never saw the driver ready", async () => {
+    vi.useFakeTimers();
+    const chromeStub = makeChrome({
+      fbCookie: "123",
+      tabs: [RB_TAB],
+      driverReady: false,
+      bridgeDriverReady: false,
+    });
+    vi.stubGlobal("chrome", chromeStub);
+
+    await sw.handlePostListing({
+      listingId: "L2",
+      action: "create",
+      payload: TEST_PAYLOAD,
+    });
+    await vi.advanceTimersByTimeAsync(sw.FILL_WATCHDOG_MS);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const entries = await readLog();
+    const diag = entries.find((e) => e.event === "fill-watchdog-timeout");
+    expect(diag?.attrs).toMatchObject({
+      listingId: "L2",
+      driverReady: false,
+      stage: "awaiting_driver",
+      error: "driver_no_response",
+    });
+    expect(
+      entries.some(
+        (e) =>
+          e.event === "report" &&
+          (e.attrs.outcome as { message?: string })?.message === "driver_no_response",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not fire when a fill report arrives in time", async () => {
+    vi.useFakeTimers();
+    const chromeStub = makeChrome({ fbCookie: "123", tabs: [RB_TAB] });
+    vi.stubGlobal("chrome", chromeStub);
+
+    await sw.handlePostListing({
+      listingId: "L3",
+      action: "create",
+      payload: TEST_PAYLOAD,
+    });
+    const tabId = chromeStub.__sentJobs[0].tabId;
+    const fill = await sw.handleFillReport(tabId, okReport);
+    expect(fill.ok).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(sw.FILL_WATCHDOG_MS + 5_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const entries = await readLog();
+    expect(entries.some((e) => e.event === "fill-watchdog-timeout")).toBe(false);
+    expect(entries.some((e) => e.event === "report")).toBe(false);
+    const active = (await chromeStub.storage.session.get("activeJob")) as {
+      activeJob?: { stage?: string };
+    };
+    expect(active.activeJob).toMatchObject({ listingId: "L3", stage: "fill_reported" });
+  });
+});
+
+describe("failure diagnostics auto-upload", () => {
+  it("auto-uploads the log once per job on fill failure (dedupe)", async () => {
+    const chromeStub = makeChrome({ fbCookie: "123", tabs: [RB_TAB] });
+    vi.stubGlobal("chrome", chromeStub);
+    const badReport: FillReport = {
+      version: "0.1.0",
+      steps: [],
+      errors: ["photos: boom"],
+      next: { found: false, ariaDisabled: null },
+      step2: { url: "https://www.facebook.com/marketplace/create/rental", publishFound: false },
+      addressUnresolved: false,
+    };
+
+    await sw.handlePostListing({
+      listingId: "L1",
+      action: "create",
+      payload: TEST_PAYLOAD,
+    });
+    const tabId = chromeStub.__sentJobs[0].tabId;
+    await sw.handleFillReport(tabId, badReport);
+
+    const entries = await readLog();
+    const autoUploads = () =>
+      entries.filter((e) => e.event === "log-auto-upload" && e.attrs.listingId === "L1");
+    expect(autoUploads()).toHaveLength(1);
+    const logPostsAfterFirst = chromeStub.__fetches.filter((f) =>
+      f.url.includes("/api/marketplace/extension/log"),
+    ).length;
+    expect(logPostsAfterFirst).toBeGreaterThan(0);
+
+    // Same listing fails again: no second automatic upload for this job.
+    await sw.handlePostListing({
+      listingId: "L1",
+      action: "create",
+      payload: TEST_PAYLOAD,
+    });
+    const tabId2 = chromeStub.__sentJobs[1].tabId;
+    await sw.handleFillReport(tabId2, badReport);
+
+    const entriesAfter = await readLog();
+    expect(
+      entriesAfter.filter(
+        (e) => e.event === "log-auto-upload" && e.attrs.listingId === "L1",
+      ),
+    ).toHaveLength(1);
+    expect(
+      chromeStub.__fetches.filter((f) =>
+        f.url.includes("/api/marketplace/extension/log"),
+      ).length,
+    ).toBe(logPostsAfterFirst);
+  });
+
+  it("auto-uploads on a failed publish outcome and clears the active job", async () => {
+    const chromeStub = makeChrome({ fbCookie: "123", tabs: [RB_TAB] });
+    vi.stubGlobal("chrome", chromeStub);
+
+    await sw.handlePostListing({
+      listingId: "L4",
+      action: "create",
+      payload: TEST_PAYLOAD,
+    });
+    const tabId = chromeStub.__sentJobs[0].tabId;
+    const outcome = await sw.handlePublishOutcome(tabId, {
+      outcome: "error",
+      message: "draft_not_detected_timeout",
+    });
+
+    expect(outcome.ok).toBe(true);
+    const entries = await readLog();
+    expect(
+      entries.some((e) => e.event === "log-auto-upload" && e.attrs.listingId === "L4"),
+    ).toBe(true);
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/log"),
+      ),
+    ).toBe(true);
+    const active = (await chromeStub.storage.session.get("activeJob")) as {
+      activeJob?: unknown;
+    };
+    expect(active.activeJob ?? null).toBeNull();
   });
 });

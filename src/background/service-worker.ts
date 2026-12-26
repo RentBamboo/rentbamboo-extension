@@ -5,13 +5,144 @@
  * extension is authorized by the member's live RentBamboo session.
  */
 import type { FbJob, FillReport } from "../shared/types";
-import { clearLog, log, sendLogToRb, setRbClient, type LogLevel } from "./log";
+import {
+  clearLog,
+  log,
+  redactString,
+  redactUrl,
+  sendLogToRb,
+  setRbClient,
+  uploadLogOnceForJob,
+  type LogLevel,
+} from "./log";
 
 const RB_BASE_DEFAULT = "https://rentbamboo.com";
+const EXT_TOKEN_KEY = "rbExtToken";
 
 async function getRbBase(): Promise<string> {
   const r = await chrome.storage.local.get("rbBase");
   return (r.rbBase as string) || RB_BASE_DEFAULT;
+}
+
+/* ── Install token (unattended API auth) ───────────────────────── */
+
+async function getExtToken(): Promise<string | null> {
+  try {
+    const r = await chrome.storage.local.get(EXT_TOKEN_KEY);
+    const v = r[EXT_TOKEN_KEY];
+    return typeof v === "string" && v ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+async function setExtToken(token: string): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [EXT_TOKEN_KEY]: token });
+  } catch {
+    // storage unavailable — direct fetch still works for this call
+  }
+}
+
+async function clearExtToken(): Promise<void> {
+  try {
+    await chrome.storage.local.remove(EXT_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function unwrapEnvelope<T>(body: unknown): T {
+  if (body && typeof body === "object" && "data" in body) {
+    return (body as { data: T }).data;
+  }
+  return body as T;
+}
+
+/**
+ * Call an RB endpoint directly from the service worker with the install
+ * bearer token (no RentBamboo tab needed).
+ */
+async function directRbFetch<T>(
+  url: string,
+  init: RequestInit | undefined,
+  token: string,
+): Promise<{ status: number; result: ApiResult<T> }> {
+  try {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+    };
+    if (init?.body) headers["Content-Type"] = "application/json";
+    const res = await fetch(url, {
+      method: init?.method,
+      headers,
+      body: init?.body,
+    });
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    const envelope = body as { message?: string; data?: unknown } | null;
+    if (!res.ok) {
+      return {
+        status: res.status,
+        result: { ok: false, status: res.status, data: null, reason: envelope?.message },
+      };
+    }
+    return {
+      status: res.status,
+      result: { ok: true, status: res.status, data: unwrapEnvelope<T>(body) },
+    };
+  } catch (e) {
+    return {
+      status: 0,
+      result: { ok: false, status: 0, data: null, reason: `network: ${(e as Error).message}` },
+    };
+  }
+}
+
+/**
+ * Exchange the member's live RB-tab session for an install token via the
+ * same-origin bridge. Returns null when the endpoint isn't available yet or
+ * no bridge answers — callers then keep using the bridge path.
+ */
+async function bootstrapExtToken(
+  base: string,
+  tabs: chrome.tabs.Tab[],
+): Promise<string | null> {
+  const url = `${base}/api/marketplace/extension/token`;
+  for (const tab of tabs) {
+    try {
+      await ensureRbBridge(tab.id!);
+      const res = await sendTabMessage<{
+        ok: boolean;
+        status: number;
+        body: unknown;
+        error?: string;
+      }>(tab.id!, {
+        type: "rb-fetch",
+        url,
+        init: { method: "POST", body: "{}" },
+      });
+      if (!res || res.error || !res.ok) continue;
+      const body = res.body as
+        | { data?: { token?: unknown }; token?: unknown }
+        | null
+        | undefined;
+      const token = body?.data?.token ?? body?.token;
+      if (typeof token === "string" && token) {
+        await setExtToken(token);
+        await log("info", "rb-token", { event: "bootstrapped" });
+        return token;
+      }
+    } catch {
+      // try the next tab / fall back to the bridge path
+    }
+  }
+  await log("warn", "rb-token", { event: "bootstrap-failed" });
+  return null;
 }
 
 /* ── RB API client ─────────────────────────────────────────────── */
@@ -27,13 +158,36 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
   try {
     const base = await getRbBase();
     const url = `${base}${path}`;
-    // Same-origin proxy: the fetch runs inside an open RentBamboo tab so the
-    // member's Clerk session cookie always flows (extension-origin fetches
-    // can be blocked by SameSite). No RB tab open → tell the popup.
+
+    // 1. Bearer-token direct fetch: works with no RentBamboo tab open.
+    let token = await getExtToken();
+    if (token) {
+      const direct = await directRbFetch<T>(url, init, token);
+      if (direct.status !== 401) return direct.result;
+      await clearExtToken();
+      token = null;
+      await log("warn", "rb-token", { event: "unauthorized", path });
+    }
+
+    // 2. Token bootstrap and/or fallback both need an open RB tab.
     const tabs = await findRbTabs(base);
     if (!tabs.length) {
       return { ok: false, status: 0, data: null, reason: "no-rb-tab" };
     }
+
+    // Bootstrap once via the RB-tab bridge (also re-bootstraps once after a
+    // 401), then use the direct token path.
+    if (!token) {
+      const boot = await bootstrapExtToken(base, tabs);
+      if (boot) {
+        const direct = await directRbFetch<T>(url, init, boot);
+        if (direct.status !== 401) return direct.result;
+        await clearExtToken();
+        await log("warn", "rb-token", { event: "unauthorized", path });
+      }
+    }
+
+    // 3. Bridge fallback: same-origin fetch rides the member's Clerk session.
     let lastError = "no bridge listener in any RB tab";
     for (const tab of tabs) {
       try {
@@ -59,7 +213,7 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
           return { ok: false, status: res.status, data: null, reason: body?.message };
         }
         // Unwrap the RB envelope: routes answer { message, status, data }.
-        return { ok: true, status: res.status, data: (body?.data ?? body) as T };
+        return { ok: true, status: res.status, data: unwrapEnvelope<T>(body) };
       } catch (e) {
         lastError = `tab ${tab.id} (${tab.url}): ${(e as Error).message}`;
       }
@@ -288,6 +442,20 @@ interface ActiveJob {
   listingId: string;
   tabId: number;
   claimedAt: number;
+  teamId?: string;
+  accountId?: string;
+  mode?: "publish" | "draft";
+  /** Lifecycle stage for watchdog diagnostics (e.g. awaiting_driver, filling). */
+  stage?: string;
+  /** Last known tab URL (redacted before upload). */
+  url?: string;
+  /** Whether the bridge reported the MAIN-world driver as ready. */
+  driverReady?: boolean;
+  lastError?: string;
+  errors?: string[];
+  deliveredAt?: number;
+  /** Durable deadline so a suspended/restarted SW still catches stalls. */
+  watchdogAt?: number;
 }
 
 async function getActive(): Promise<ActiveJob | null> {
@@ -295,7 +463,184 @@ async function getActive(): Promise<ActiveJob | null> {
   return (r.activeJob as ActiveJob) || null;
 }
 async function setActive(job: ActiveJob | null) {
+  if (!job) clearAllFillWatchdogs();
   await chrome.storage.session.set({ activeJob: job });
+}
+
+async function updateActiveJob(
+  listingId: string,
+  patch: Partial<ActiveJob>,
+): Promise<ActiveJob | null> {
+  const active = await getActive();
+  if (!active || active.listingId !== listingId) return null;
+  const next = { ...active, ...patch };
+  await setActive(next);
+  return next;
+}
+
+async function clearActiveIf(listingId: string): Promise<void> {
+  const cur = await getActive();
+  if (cur && cur.listingId === listingId) await setActive(null);
+}
+
+/* ── Fill watchdog ─────────────────────────────────────────────── */
+
+/**
+ * After `start-job` is handed to the tab, expect a fill report/outcome within
+ * this window. Above the driver's 45s composer wait + 5s settle (+ fill), well
+ * below the 10-minute claim TTL, so a stalled job surfaces as an explicit
+ * error outcome instead of a silent claim-ttl/tab-closed release.
+ */
+export const FILL_WATCHDOG_MS = 100_000;
+
+const fillWatchdogs = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearFillWatchdog(listingId: string): void {
+  const timer = fillWatchdogs.get(listingId);
+  if (timer != null) {
+    clearTimeout(timer);
+    fillWatchdogs.delete(listingId);
+  }
+}
+
+function clearAllFillWatchdogs(): void {
+  for (const timer of fillWatchdogs.values()) clearTimeout(timer);
+  fillWatchdogs.clear();
+}
+
+function armFillWatchdog(job: ActiveJob): void {
+  clearFillWatchdog(job.listingId);
+  const timer = setTimeout(() => {
+    fillWatchdogs.delete(job.listingId);
+    void onFillWatchdogTimeout(job.listingId, job.tabId);
+  }, FILL_WATCHDOG_MS);
+  // Don't keep Node's test process alive on an armed watchdog.
+  (timer as unknown as { unref?: () => void }).unref?.();
+  fillWatchdogs.set(job.listingId, timer);
+}
+
+/** Best-effort bridge probe for watchdog diagnostics (driver-ready state). */
+async function probeBridge(
+  tabId: number,
+): Promise<{ driverReady?: boolean; pendingJobId?: string; error?: string }> {
+  try {
+    const res = await sendTabMessage<{
+      ok?: boolean;
+      driverReady?: boolean;
+      pendingJobId?: string | null;
+    }>(tabId, { type: "bridge-status" }, 2000);
+    if (res?.ok === true) {
+      return {
+        driverReady: res.driverReady === true,
+        ...(res.pendingJobId ? { pendingJobId: res.pendingJobId } : {}),
+      };
+    }
+    return { error: "bridge-status unavailable" };
+  } catch (e) {
+    return { error: redactString(e instanceof Error ? e.message : String(e), 200) };
+  }
+}
+
+async function onFillWatchdogTimeout(listingId: string, tabId: number): Promise<void> {
+  try {
+    const active = await getActive();
+    if (!active || active.listingId !== listingId || active.tabId !== tabId) return;
+    clearFillWatchdog(listingId);
+
+    let tabUrl = active.url ?? "";
+    let tabError: string | undefined;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      tabUrl = tab.url ?? tabUrl;
+    } catch (e) {
+      tabError = redactString(e instanceof Error ? e.message : String(e), 200);
+    }
+
+    const probe = tabError ? {} : await probeBridge(tabId);
+    const driverReady = probe.driverReady ?? active.driverReady ?? false;
+    const stage = active.stage ?? "delivered";
+    const reason = driverReady ? "composer_stalled" : "driver_no_response";
+    const errors = [
+      reason,
+      ...(active.errors ?? []),
+      ...(active.lastError ? [active.lastError] : []),
+      ...(tabError ? [`tab: ${tabError}`] : []),
+      ...(probe.error ? [`bridge: ${probe.error}`] : []),
+    ];
+    const errorText = errors.length ? redactString(errors.join("; "), 400) : "none";
+    const elapsedMs = Date.now() - (active.deliveredAt ?? active.claimedAt);
+
+    // A single durable, redacted snapshot entry — compressed into the last
+    // 50 entries that sendLogToRb() / uploadLogOnceForJob() pushes.
+    await log("error", "fill-watchdog-timeout", {
+      listingId,
+      jobId: listingId,
+      tabId,
+      ...(active.teamId ? { teamId: active.teamId } : {}),
+      ...(active.accountId ? { accountId: active.accountId } : {}),
+      mode: active.mode ?? "assisted",
+      driverReady,
+      url: redactUrl(tabUrl),
+      stage,
+      errors: errorText,
+      error: reason,
+      elapsedMs,
+      ...(probe.pendingJobId ? { pendingJobId: probe.pendingJobId } : {}),
+      extensionVersion: getManifestVersion(),
+    });
+    await updateActiveJob(listingId, {
+      stage: "watchdog_timeout",
+      url: redactUrl(tabUrl),
+      driverReady,
+      lastError: reason,
+    });
+    await uploadLogOnceForJob(listingId, "watchdog_timeout");
+
+    const reported = await report(listingId, { outcome: "error", message: reason });
+    if (reported.ok) {
+      await clearActiveIf(listingId);
+      await log("info", "fill-watchdog-handled", { listingId, reason, action: "reported" });
+      return;
+    }
+    await log("warn", "fill-watchdog-report-failed", {
+      listingId,
+      reason,
+      status: reported.status,
+      ...(reported.reason ? { reportReason: reported.reason } : {}),
+    });
+    if (reported.status === 0 || reported.status >= 500) {
+      // Keep the error outcome queued so the retry alarm reports it once RB is
+      // reachable again; clear the local active job so the queue isn't blocked.
+      await enqueuePendingOutcome(listingId, { outcome: "error", message: reason });
+      await clearActiveIf(listingId);
+      return;
+    }
+    // Terminal report failure (e.g. claim already gone): release with the same
+    // reason so the backend still records an explicit release cause.
+    const rel = await release(listingId, reason);
+    await log(rel.ok ? "warn" : "error", "fill-watchdog-release-fallback", {
+      listingId,
+      reason,
+      released: rel.ok,
+      status: rel.status,
+      ...(rel.ok || !rel.reason ? {} : { releaseReason: rel.reason }),
+    });
+    await clearActiveIf(listingId);
+  } catch (e) {
+    await log("error", "fill-watchdog-error", {
+      listingId,
+      reason: redactString(e instanceof Error ? e.message : String(e), 200),
+    });
+    await clearActiveIf(listingId);
+  }
+}
+
+function getManifestVersion(): string {
+  try {
+    return chrome.runtime.getManifest().version;
+  } catch {
+    return "unknown";
+  }
 }
 
 /* ── Messages from popup / content ─────────────────────────────── */
@@ -320,6 +665,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
       fbItemId?: string | null;
       fbListingUrl?: string | null;
       mode?: "publish" | "draft";
+      teamId?: string;
+      accountId?: string;
     };
   } | null;
 
@@ -404,16 +751,22 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     getTodo()
       .then((todoRes) => {
         let cap: { postedToday: number; maxPerDay: number } | undefined;
+        let teamId = row.teamId;
+        let accountId = row.accountId;
         if (todoRes.ok) {
           const data = todoRes.data as { groups?: TodoGroup[] } | null;
           const group = data?.groups?.find((g) =>
             (g.rows ?? []).some((r) => r.listingId === row.listingId),
           );
+          if (group) {
+            teamId = teamId || group.teamId;
+            accountId = accountId || group.accountId;
+          }
           if (group && group.maxPerDay != null) {
             cap = { postedToday: group.postedToday ?? 0, maxPerDay: group.maxPerDay };
           }
         }
-        return handlePostListing(row, cap);
+        return handlePostListing({ ...row, teamId, accountId }, cap);
       })
       .then((r) => sendResponse(r))
       .catch((e) => sendResponse({ ok: false, reason: String(e) }));
@@ -464,6 +817,128 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   return undefined;
 });
 
+/**
+ * Delivery failed before the bridge accepted start-job (no bridge listener,
+ * bridge rejected, messaging threw). Report an explicit error instead of
+ * leaving the claim to rot until claim-ttl.
+ */
+async function handleDeliveryFailure(
+  listingId: string,
+  reason: string,
+  url: string,
+  error: string,
+): Promise<void> {
+  const active = await getActive();
+  if (!active || active.listingId !== listingId) return;
+  clearFillWatchdog(listingId);
+  await log("error", "delivery-failed", {
+    listingId,
+    jobId: listingId,
+    tabId: active.tabId,
+    ...(active.teamId ? { teamId: active.teamId } : {}),
+    ...(active.accountId ? { accountId: active.accountId } : {}),
+    driverReady: false,
+    url: redactUrl(url),
+    stage: "delivery_failed",
+    errors: redactString(error || reason, 300),
+    error: reason,
+  });
+  await uploadLogOnceForJob(listingId, "delivery_failure");
+  const reported = await report(listingId, { outcome: "error", message: reason });
+  if (reported.ok) {
+    await clearActiveIf(listingId);
+    return;
+  }
+  if (reported.status === 0 || reported.status >= 500) {
+    await enqueuePendingOutcome(listingId, { outcome: "error", message: reason });
+    await clearActiveIf(listingId);
+    return;
+  }
+  await release(listingId, reason);
+  await clearActiveIf(listingId);
+}
+
+/**
+ * Hand a prepared job to the tab's bridge, arm the fill watchdog once the
+ * bridge accepts it, and fail loudly (report + release fallback) when the
+ * job never reaches the bridge.
+ */
+async function deliverJobToTab(
+  job: FbJob,
+  tabId: number,
+  wait: { ok: boolean; url: string; error: string },
+): Promise<{ ok: boolean; delivered?: boolean; tabUrl?: string; lastError?: string }> {
+  if (!wait.ok) {
+    await updateActiveJob(job.listingId, {
+      stage: "bridge_wait_failed",
+      url: wait.url,
+      lastError: wait.error,
+    });
+    await handleDeliveryFailure(job.listingId, "driver_no_response", wait.url, wait.error);
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
+  }
+  try {
+    const res = await sendTabMessage<{ ok?: boolean; delivered?: boolean }>(tabId, {
+      type: "start-job",
+      job,
+    });
+    const accepted = res?.ok === true;
+    const driverReady = res?.delivered === true;
+    await log(accepted ? "info" : "warn", "bridge-delivery", {
+      listingId: job.listingId,
+      tabId,
+      delivered: accepted,
+      ...(accepted ? { driverReady } : {}),
+    });
+    if (!accepted) {
+      await updateActiveJob(job.listingId, {
+        stage: "delivery_failed",
+        url: wait.url,
+        driverReady: false,
+        lastError: "bridge rejected start-job",
+      });
+      await handleDeliveryFailure(
+        job.listingId,
+        "driver_no_response",
+        wait.url,
+        "bridge rejected start-job",
+      );
+      return {
+        ok: true,
+        delivered: false,
+        tabUrl: wait.url,
+        lastError: "bridge rejected start-job",
+      };
+    }
+    await updateActiveJob(job.listingId, {
+      stage: driverReady ? "filling" : "awaiting_driver",
+      url: wait.url,
+      driverReady,
+      deliveredAt: Date.now(),
+      watchdogAt: Date.now() + FILL_WATCHDOG_MS,
+    });
+    const active = await getActive();
+    if (active && active.listingId === job.listingId) armFillWatchdog(active);
+    return { ok: true, delivered: true, tabUrl: wait.url };
+  } catch (e) {
+    const message = (e as Error).message;
+    await log("warn", "bridge-delivery", {
+      listingId: job.listingId,
+      tabId,
+      delivered: false,
+      error: message,
+    });
+    await updateActiveJob(job.listingId, {
+      stage: "delivery_failed",
+      url: wait.url,
+      driverReady: false,
+      lastError: message,
+    });
+    await handleDeliveryFailure(job.listingId, "driver_no_response", wait.url, message);
+    return { ok: true, delivered: false, tabUrl: wait.url, lastError: message };
+  }
+}
+
 async function handleStartJob(
   job: FbJob,
   tabId?: number,
@@ -477,7 +952,15 @@ async function handleStartJob(
   if (!claimRes.ok) {
     return { ok: false, reason: claimRes.reason ?? `claim failed (${claimRes.status})` };
   }
-  await setActive({ listingId: job.listingId, tabId, claimedAt: Date.now() });
+  await setActive({
+    listingId: job.listingId,
+    tabId,
+    claimedAt: Date.now(),
+    teamId: job.teamId ?? "",
+    accountId: job.accountId ?? "",
+    mode: job.mode,
+    stage: "claimed",
+  });
   // Download the listing's photos up front: the MAIN-world driver injects
   // data URLs into FB's file input.
   const photos = await photosToDataUrls(job.payload.photos ?? []);
@@ -490,33 +973,11 @@ async function handleStartJob(
     url: wait.url,
     ...(wait.ok ? {} : { error: wait.error }),
   });
-  if (!wait.ok) {
-    return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
-  }
-  try {
-    const res = await sendTabMessage<{ ok?: boolean; delivered?: boolean }>(tabId, {
-      type: "start-job",
-      job: fillJob,
-    });
-    await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
-      listingId: job.listingId,
-      tabId,
-      delivered: res?.ok === true,
-    });
-    return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
-  } catch (e) {
-    await log("warn", "bridge-delivery", {
-      listingId: job.listingId,
-      tabId,
-      delivered: false,
-      error: (e as Error).message,
-    });
-    return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
-  }
+  return deliverJobToTab(fillJob, tabId, wait);
 }
 
 /** The popup's single-click path: claim → take over an FB tab → fill. */
-async function handlePostListing(
+export async function handlePostListing(
   row: {
     listingId: string;
     action: "create" | "edit" | "remove";
@@ -524,6 +985,8 @@ async function handlePostListing(
     fbItemId?: string | null;
     fbListingUrl?: string | null;
     mode?: "publish" | "draft";
+    teamId?: string;
+    accountId?: string;
   },
   cap?: { postedToday: number; maxPerDay: number },
 ): Promise<{ ok: boolean; reason?: string; delivered?: boolean; tabUrl?: string; lastError?: string }> {
@@ -556,21 +1019,30 @@ async function handlePostListing(
   }
 
   const tabId = await findOrCreateFbTab();
-  await setActive({ listingId: row.listingId, tabId, claimedAt: Date.now() });
-
-  const photos = await photosToDataUrls(row.payload.photos ?? []);
   const job: FbJob = {
     listingId: row.listingId,
-    teamId: "",
-    accountId: "",
+    teamId: row.teamId ?? "",
+    accountId: row.accountId ?? "",
     action: row.action,
-    payload: { ...row.payload, photos },
+    payload: { ...row.payload, photos: [] },
     fbItemId: row.fbItemId,
     fbListingUrl: row.fbListingUrl,
   };
   // Thread the automation mode through to the driver; the popup passes
   // nothing for now, so the assisted-publish path stays mode-less.
   job.mode = row.mode;
+  await setActive({
+    listingId: row.listingId,
+    tabId,
+    claimedAt: Date.now(),
+    teamId: job.teamId,
+    accountId: job.accountId,
+    mode: job.mode,
+    stage: "claimed",
+  });
+
+  const photos = await photosToDataUrls(row.payload.photos ?? []);
+  job.payload = { ...job.payload, photos };
 
   const wait = await waitForBridge(tabId);
   await log(wait.ok ? "info" : "warn", "bridge-wait", {
@@ -580,29 +1052,7 @@ async function handlePostListing(
     url: wait.url,
     ...(wait.ok ? {} : { error: wait.error }),
   });
-  if (!wait.ok) {
-    return { ok: true, delivered: false, tabUrl: wait.url, lastError: wait.error };
-  }
-  try {
-    const res = await sendTabMessage<{ ok?: boolean; delivered?: boolean }>(tabId, {
-      type: "start-job",
-      job,
-    });
-    await log(res?.ok === true ? "info" : "warn", "bridge-delivery", {
-      listingId: row.listingId,
-      tabId,
-      delivered: res?.ok === true,
-    });
-    return { ok: true, delivered: res?.ok === true, tabUrl: wait.url };
-  } catch (e) {
-    await log("warn", "bridge-delivery", {
-      listingId: row.listingId,
-      tabId,
-      delivered: false,
-      error: (e as Error).message,
-    });
-    return { ok: true, delivered: false, tabUrl: wait.url, lastError: (e as Error).message };
-  }
+  return deliverJobToTab(job, tabId, wait);
 }
 
 /**
@@ -677,11 +1127,21 @@ async function photosToDataUrls(urls: string[]): Promise<string[]> {
   return out;
 }
 
-async function handleFillReport(tabId: number, fillReport: FillReport) {
+export async function handleFillReport(tabId: number, fillReport: FillReport) {
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
-  await log(fillReport.errors.length ? "warn" : "info", "fill-report", {
+  clearFillWatchdog(active.listingId);
+  await updateActiveJob(active.listingId, {
+    stage: "fill_reported",
+    watchdogAt: undefined,
+    errors: fillReport.errors,
+    ...(fillReport.errors.length ? { lastError: fillReport.errors[0] } : {}),
+  });
+  const failed = fillReport.addressUnresolved || fillReport.errors.length > 0;
+  await log(failed ? "warn" : "info", "fill-report", {
     listingId: active.listingId,
+    ...(active.teamId ? { teamId: active.teamId } : {}),
+    ...(active.accountId ? { accountId: active.accountId } : {}),
     steps: fillReport.steps,
     errors: fillReport.errors,
     next: fillReport.next,
@@ -693,7 +1153,8 @@ async function handleFillReport(tabId: number, fillReport: FillReport) {
   // fill: report it so the backoff requeues the row for a retry.
   if (fillReport.addressUnresolved) {
     const r = await report(active.listingId, { outcome: "error", message: "address_unresolved" });
-    await setActive(null);
+    await uploadLogOnceForJob(active.listingId, "address_unresolved");
+    await clearActiveIf(active.listingId);
     return { ok: r.ok, reason: r.reason };
   }
   // Composer breakage (photos, fields, etc.): hand it to RB's backoff ladder
@@ -703,6 +1164,8 @@ async function handleFillReport(tabId: number, fillReport: FillReport) {
       outcome: "error",
       message: "fill incomplete: " + fillReport.errors.slice(0, 3).join("; "),
     });
+    await uploadLogOnceForJob(active.listingId, "fill_error");
+    if (r.ok) await clearActiveIf(active.listingId);
     return { ok: r.ok, reason: r.reason };
   }
   return { ok: true };
@@ -739,10 +1202,37 @@ async function setPending(list: PendingOutcome[]): Promise<void> {
   }
 }
 
-async function handlePublishOutcome(tabId: number, outcome: Record<string, unknown>) {
+async function enqueuePendingOutcome(
+  listingId: string,
+  outcome: Record<string, unknown>,
+): Promise<string> {
+  const pending = await getPending();
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  pending.push({ id, listingId, outcome, queuedAt: Date.now() });
+  await setPending(pending);
+  return id;
+}
+
+function isFailureOutcome(outcome: Record<string, unknown>): boolean {
+  return (
+    outcome.outcome === "error" ||
+    outcome.outcome === "failed" ||
+    Boolean(outcome.error)
+  );
+}
+
+export async function handlePublishOutcome(tabId: number, outcome: Record<string, unknown>) {
   const active = await getActive();
   if (!active || active.tabId !== tabId) return { ok: false, reason: "no active job for tab" };
   const listingId = active.listingId;
+  clearFillWatchdog(listingId);
+  await updateActiveJob(listingId, {
+    stage: "publish_outcome",
+    watchdogAt: undefined,
+    ...(isFailureOutcome(outcome)
+      ? { lastError: String(outcome.message ?? "error") }
+      : {}),
+  });
   // A duplicate refusal is a hard stop: remember it so the row is never
   // re-posted, and the 2-day sweep can ask RB to clear it from the queue.
   if (outcome.outcome === "error" && /duplicate/i.test(String(outcome.message ?? ""))) {
@@ -751,16 +1241,19 @@ async function handlePublishOutcome(tabId: number, outcome: Record<string, unkno
   // Persist first: if the report fails or the SW dies mid-call, the retry
   // alarm still owns the outcome — the bridge only claims success when we
   // answer { ok: true }.
-  const pending = await getPending();
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  pending.push({ id, listingId, outcome, queuedAt: Date.now() });
-  await setPending(pending);
+  const id = await enqueuePendingOutcome(listingId, outcome);
   const r = await report(listingId, outcome);
   if (r.ok) {
     const rest = (await getPending()).filter((p) => p.id !== id);
     await setPending(rest);
-    await setActive(null);
+    await clearActiveIf(listingId);
+    if (isFailureOutcome(outcome)) {
+      await uploadLogOnceForJob(listingId, "publish_outcome_error");
+    }
     return { ok: true };
+  }
+  if (isFailureOutcome(outcome)) {
+    await uploadLogOnceForJob(listingId, "publish_outcome_error");
   }
   return { ok: false, reason: r.reason };
 }
@@ -776,6 +1269,14 @@ async function drainPendingOutcomes(): Promise<void> {
       // The outcome is terminal for that claim — drop the local job too.
       const active = await getActive();
       if (active && active.listingId === p.listingId) await setActive(null);
+    } else if (r.status === 400 || r.status === 404 || r.status === 409) {
+      // Terminal rejection (claim gone / invalid payload): retrying forever
+      // would wedge the queue. Drop it with a local warning instead.
+      await log("warn", "pending-dropped", {
+        listingId: p.listingId,
+        status: r.status,
+        ...(r.reason ? { reason: r.reason } : {}),
+      });
     } else {
       remaining.push(p); // report() already rb-logged the failure
     }
@@ -907,6 +1408,7 @@ interface TodoRow {
 /** The shape of one group inside a `/extension/todo` response. */
 interface TodoGroup {
   teamId: string;
+  accountId?: string;
   autoPublish?: boolean;
   autoDraft?: boolean;
   rows?: TodoRow[];
@@ -986,7 +1488,12 @@ export async function runAutoPublish(): Promise<void> {
         continue;
       }
       const res = await handlePostListing(
-        { ...row, mode },
+        {
+          ...row,
+          mode,
+          teamId: group.teamId,
+          accountId: group.accountId,
+        },
         group.maxPerDay != null
           ? { postedToday: group.postedToday ?? 0, maxPerDay: group.maxPerDay }
           : undefined,
@@ -1053,8 +1560,21 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       }
       if (alarm.name === "claim-ttl") {
         const active = await getActive();
-        if (active && Date.now() - active.claimedAt > CLAIM_TTL_MS) {
-          await tryReleaseActive(active, "claim-ttl");
+        if (active) {
+          // Durable watchdog fallback: if the SW was suspended/restarted the
+          // in-memory timer is gone, but the active job still carries its
+          // deadline. Handle the stall before claim-ttl silently releases it.
+          if (
+            active.watchdogAt != null &&
+            Date.now() >= active.watchdogAt &&
+            !fillWatchdogs.has(active.listingId)
+          ) {
+            await onFillWatchdogTimeout(active.listingId, active.tabId);
+          }
+          const stillActive = await getActive();
+          if (stillActive && Date.now() - stillActive.claimedAt > CLAIM_TTL_MS) {
+            await tryReleaseActive(stillActive, "claim-ttl");
+          }
         }
       }
       if (alarm.name === "claim-ttl" || alarm.name === "retry-outcomes") {

@@ -17,6 +17,7 @@ interface TodoRow {
 
 interface TodoGroup {
   teamId: string;
+  accountId?: string;
   teamName: string;
   teamLogo: string | null;
   accountName: string;
@@ -312,6 +313,8 @@ export function Popup() {
           payload: row.payload,
           fbItemId: row.fbItemId,
           fbListingUrl: row.fbListingUrl,
+          teamId: activeGroup?.teamId,
+          accountId: activeGroup?.accountId,
         },
       });
       if (!res) {
