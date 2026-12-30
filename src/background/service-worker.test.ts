@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FbJob, FillReport } from "../shared/types";
 
 const TEST_PAYLOAD = { photos: [] } as unknown as FbJob["payload"];
@@ -47,6 +47,8 @@ interface ChromeOptions {
   localStore?: Record<string, unknown>;
   /** Simulate the token bootstrap bridge response (unset = old backend: no token). */
   tokenResponse?: { ok: boolean; status: number; body: unknown };
+  /** RentBamboo cookies present in this Chrome profile (chrome.cookies.getAll). */
+  rbCookies?: Array<{ name: string; value: string }>;
   /** What the bridge returns for start-job's `delivered` (driver ready) flag. */
   driverReady?: boolean;
   /** Force bridge-status probe's driverReady (defaults to `driverReady`). */
@@ -79,6 +81,7 @@ function makeChrome(opts: ChromeOptions = {}) {
       get: vi.fn(async ({ name }: { name: string }) =>
         name === "c_user" ? { value: opts.fbCookie ?? null } : null,
       ),
+      getAll: vi.fn(async () => opts.rbCookies ?? []),
     },
     tabs: {
       query: vi.fn(async () => opts.tabs ?? []),
@@ -154,6 +157,18 @@ const bootChrome = makeChrome();
 beforeAll(async () => {
   vi.stubGlobal("chrome", bootChrome);
   sw = await import("./service-worker");
+});
+
+beforeEach(() => {
+  // Never let a test fall through to the real network: the direct token
+  // bootstrap fires a fetch on every unauthenticated call. Tests that exercise
+  // the credentialed path replace this stub with their own.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+    ),
+  );
 });
 
 afterEach(() => {
@@ -578,9 +593,17 @@ describe("install token auth (direct API without an RB tab)", () => {
       },
     });
     vi.stubGlobal("chrome", chromeStub);
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-      jsonResponse({ message: "OK", status: 200, data: { ok: true } }),
-    );
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      // No RentBamboo session via the direct cookie bootstrap: it must fall
+      // through to the RB-tab bridge and mint the token there.
+      if (url.endsWith("/api/marketplace/extension/token")) {
+        return jsonResponse(
+          { message: "Unauthorized", status: 401, data: null },
+          401,
+        );
+      }
+      return jsonResponse({ message: "OK", status: 200, data: { ok: true } });
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await sw.getState();
@@ -590,11 +613,13 @@ describe("install token auth (direct API without an RB tab)", () => {
       rbExtToken?: string;
     };
     expect(store.rbExtToken).toBe("tok-boot");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    // One direct-bootstrap attempt (401), then the state call with the token.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(url).toContain("/api/marketplace/extension/state");
     expect(init.headers).toMatchObject({ Authorization: "Bearer tok-boot" });
-    // Token came through the RB-tab bridge POST; the state call did not.
+    // Token came through the RB-tab bridge POST (direct bootstrap found none);
+    // the state call did not.
     expect(
       chromeStub.__fetches.some(
         (f) =>
@@ -656,26 +681,41 @@ describe("install token auth (direct API without an RB tab)", () => {
       },
     });
     vi.stubGlobal("chrome", chromeStub);
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({ message: "OK", status: 200, data: { value: 7 } }),
-      );
+    // The stale token 401s; the direct-cookie bootstrap finds no RB session
+    // (no RB cookies in this stub, token endpoint 401s), so the RB-tab bridge
+    // mints the fresh token and the retry succeeds directly.
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/marketplace/extension/token")) {
+        return jsonResponse(
+          { message: "Unauthorized", status: 401, data: null },
+          401,
+        );
+      }
+      const auth = (init?.headers as Record<string, string> | undefined)
+        ?.Authorization;
+      if (auth === "Bearer tok-stale") {
+        return jsonResponse(
+          { message: "Unauthorized", status: 401, data: null },
+          401,
+        );
+      }
+      return jsonResponse({ message: "OK", status: 200, data: { value: 7 } });
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await sw.getState();
 
     expect(res).toMatchObject({ ok: true, data: { value: 7 } });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const secondInit = fetchMock.mock.calls[1][1] as RequestInit;
-    expect(secondInit.headers).toMatchObject({ Authorization: "Bearer tok-fresh" });
     const store = (await chromeStub.storage.local.get("rbExtToken")) as {
       rbExtToken?: string;
     };
     expect(store.rbExtToken).toBe("tok-fresh");
+    const freshCall = fetchMock.mock.calls.find(
+      ([, init]) =>
+        (init?.headers as Record<string, string> | undefined)?.Authorization ===
+        "Bearer tok-fresh",
+    );
+    expect(freshCall?.[0]).toContain("/api/marketplace/extension/state");
     // No state call through the bridge — retry succeeded directly.
     expect(
       chromeStub.__fetches.some((f) =>
@@ -684,16 +724,92 @@ describe("install token auth (direct API without an RB tab)", () => {
     ).toBe(false);
   });
 
-  it("no token + no RB tab: returns no-rb-tab without fetching", async () => {
+  it("no token + no RB tab + no RB cookies: tries the token endpoint, then returns no-rb-tab", async () => {
     const chromeStub = makeChrome({ tabs: [] });
     vi.stubGlobal("chrome", chromeStub);
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await sw.getState();
 
     expect(res).toMatchObject({ ok: false, reason: "no-rb-tab" });
-    expect(fetchMock).not.toHaveBeenCalled();
+    // Only the credentialed token-bootstrap attempt hit the network — no
+    // cookie header because the profile holds no RentBamboo cookies.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://rentbamboo.com/api/marketplace/extension/token");
+    expect(init.credentials).toBe("include");
+  });
+
+  it("no token + no RB tab: bootstraps from the browser's RB cookies and calls the API directly", async () => {
+    const chromeStub = makeChrome({
+      tabs: [],
+      rbCookies: [
+        { name: "__session", value: "sess-secret" },
+        { name: "__client_uat", value: "1" },
+      ],
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi
+      .fn()
+      // Credentialed fetch: SameSite kept the Clerk cookie off this request.
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+      )
+      // Explicit cookie header: the token route verifies the session.
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "OK", status: 200, data: { token: "tok-cookie" } }),
+      )
+      // The API call itself rides the install token.
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "OK", status: 200, data: { listingId: "L9" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { listingId: "L9" } });
+    // Never needed an RB tab.
+    expect(chromeStub.tabs.query).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [tokenUrl, tokenInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(tokenUrl).toBe("https://rentbamboo.com/api/marketplace/extension/token");
+    expect(tokenInit.headers).toMatchObject({
+      "x-rb-session-cookies": "__session=sess-secret; __client_uat=1",
+    });
+    const [stateUrl, stateInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(stateUrl).toBe("https://rentbamboo.com/api/marketplace/extension/state");
+    expect(stateInit.headers).toMatchObject({ Authorization: "Bearer tok-cookie" });
+    const store = (await chromeStub.storage.local.get("rbExtToken")) as {
+      rbExtToken?: string;
+    };
+    expect(store.rbExtToken).toBe("tok-cookie");
+    // The cookie value never reaches the extension log.
+    expect(JSON.stringify(await readLog())).not.toContain("sess-secret");
+  });
+
+  it("no token + no RB tab: a credentialed token fetch alone is enough", async () => {
+    const chromeStub = makeChrome({ tabs: [] });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "OK", status: 200, data: { token: "tok-cred" } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ message: "OK", status: 200, data: { value: 5 } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getState();
+
+    expect(res).toMatchObject({ ok: true, data: { value: 5 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(chromeStub.tabs.query).not.toHaveBeenCalled();
+    const [tokenUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(tokenUrl).toBe("https://rentbamboo.com/api/marketplace/extension/token");
   });
 });
 

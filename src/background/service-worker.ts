@@ -145,6 +145,73 @@ async function bootstrapExtToken(
   return null;
 }
 
+/**
+ * Mint the install token straight from the service worker using the
+ * RentBamboo cookies this Chrome profile already holds — no RentBamboo tab
+ * open, no bridge. Until 0.5.13 the token could only be bootstrapped through
+ * an open RB tab, so a member whose RB tab was closed never authenticated:
+ * no heartbeat, no claim, dashboard "not connected". Two attempts:
+ *   1. a credentialed fetch (works when Chrome sends the Clerk cookie on
+ *      the extension's request);
+ *   2. the cookies read via chrome.cookies and passed in the header the token
+ *      route verifies (works where SameSite keeps the cookie off the fetch).
+ * The cookie value is never logged.
+ */
+async function bootstrapExtTokenDirect(base: string): Promise<string | null> {
+  const url = `${base}/api/marketplace/extension/token`;
+  const asToken = (body: unknown): string | null => {
+    const b = body as { data?: { token?: unknown }; token?: unknown } | null;
+    const t = b?.data?.token ?? b?.token;
+    return typeof t === "string" && t ? t : null;
+  };
+  const remember = async (token: string, event: string): Promise<string> => {
+    await setExtToken(token);
+    await log("info", "rb-token", { event });
+    return token;
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (res.ok) {
+      const token = asToken(await res.json().catch(() => null));
+      if (token) return remember(token, "bootstrapped-direct");
+    }
+  } catch {
+    // fall through to the explicit-cookie attempt
+  }
+
+  try {
+    const cookies = await chrome.cookies.getAll({ url: base });
+    const header = (cookies ?? [])
+      .filter((c) => c?.name && typeof c.value === "string")
+      .map((c) => `${c.name}=${c.value}`)
+      .join("; ");
+    if (header) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-rb-session-cookies": header.slice(0, 8000),
+        },
+        body: "{}",
+      });
+      if (res.ok) {
+        const token = asToken(await res.json().catch(() => null));
+        if (token) return remember(token, "bootstrapped-cookie");
+      }
+    }
+  } catch {
+    // fall through to the RB-tab path
+  }
+
+  return null;
+}
+
 /* ── RB API client ─────────────────────────────────────────────── */
 
 interface ApiResult<T> {
@@ -169,7 +236,23 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
       await log("warn", "rb-token", { event: "unauthorized", path });
     }
 
-    // 2. Token bootstrap and/or fallback both need an open RB tab.
+    // 2. Unattended bootstrap: the member's RentBamboo cookies in this Chrome
+    // profile are enough to mint the install token — no open RB tab needed.
+    // This is what makes "install once, close every tab" keep working.
+    if (!token) {
+      const boot = await bootstrapExtTokenDirect(base);
+      if (boot) {
+        const direct = await directRbFetch<T>(url, init, boot);
+        if (direct.status !== 401) return direct.result;
+        await clearExtToken();
+        token = null;
+        await log("warn", "rb-token", { event: "unauthorized", path });
+      }
+    }
+
+    // 3. Fallback: an open RentBamboo tab answers through the same-origin
+    // bridge and can bootstrap a token (also covers a profile with no RB
+    // cookies — the member only needs to open the app once).
     const tabs = await findRbTabs(base);
     if (!tabs.length) {
       return { ok: false, status: 0, data: null, reason: "no-rb-tab" };

@@ -14,17 +14,27 @@ import pkg from "./package.json";
  * loadable unpacked extension in dist/.
  */
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [
     react(),
     webExtension({
       manifest: () => {
         const base = readJsonFile("manifest.json");
-        return {
+        const manifest = {
           ...base,
           name: base.name ?? "RentBamboo — Facebook Marketplace",
           version: pkg.version,
         };
+        // vite-plugin-web-extension injects http://localhost/* into
+        // host_permissions in dev (serve) mode; the source manifest already
+        // lists it for `npm run build`, so the duplicate failed manifest
+        // validation and `npm run dev` crashed. Drop ours in dev.
+        if (command === "serve" && Array.isArray(manifest.host_permissions)) {
+          manifest.host_permissions = manifest.host_permissions.filter(
+            (host: string) => host !== "http://localhost/*",
+          );
+        }
+        return manifest;
       },
       browser: process.env.TARGET_BROWSER,
       disableAutoLaunch: true,
@@ -43,4 +53,4 @@ export default defineConfig({
     target: process.env.TARGET_BROWSER === "firefox" ? "firefox115" : "chrome114",
     minify: process.env.STORE_BUILD === "1" ? "esbuild" : false,
   },
-});
+}));

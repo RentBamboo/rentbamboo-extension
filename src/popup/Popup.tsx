@@ -375,7 +375,9 @@ export function Popup() {
           <span className="rb-empty-icon">🌿</span>
           <p className="rb-empty-title">Connect to RentBamboo</p>
           <p className="rb-empty-copy">
-            Open RentBamboo in a tab and sign in — then your listings show up here automatically.
+            Open RentBamboo in a tab and sign in once — after that the extension
+            keeps working with the tab closed and your listings show up here
+            automatically.
           </p>
           <button className="rb-btn" onClick={openRb} style={{ marginTop: 10 }}>
             Open RentBamboo
