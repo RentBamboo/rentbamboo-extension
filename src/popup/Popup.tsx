@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { FbJob } from "../shared/types";
+import { isVersionOutdated } from "../shared/version";
 import { TeamSelect } from "./ui/team-select";
 import { PropertyLinksSection } from "./PropertyLinks";
 import "./popup.css";
+
+interface UpdateInfo {
+  latestVersion?: string;
+  minSupportedVersion?: string;
+  storeUrl?: string;
+  zipUrl?: string;
+  message?: string;
+}
 
 interface TodoRow {
   listingId: string;
@@ -112,7 +121,15 @@ export function Popup() {
   const [dupBlocked, setDupBlocked] = useState<Record<string, { blockedAt: number }>>({});
   const [showNotifications, setShowNotifications] = useState(true);
   const [page, setPage] = useState(0);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
+  const [isUnpacked, setIsUnpacked] = useState(false);
   const version = chrome.runtime.getManifest().version;
+  const updateAvailable =
+    updateInfo != null &&
+    isVersionOutdated(version, updateInfo.latestVersion) &&
+    dismissedUpdate !== updateInfo.latestVersion;
+  const updateUrl = isUnpacked ? updateInfo?.zipUrl : updateInfo?.storeUrl;
 
   // Pager: swipe / arrow navigation between the three full pages.
   const pagerViewport = useRef<HTMLDivElement>(null);
@@ -149,7 +166,9 @@ export function Popup() {
     setError(null);
     setNeedsRbTab(false);
     try {
-      const res = await send<ApiResult<{ groups: TodoGroup[] }>>({ type: "rb-todo" });
+      const res = await send<ApiResult<{ groups: TodoGroup[]; update?: UpdateInfo }>>({
+        type: "rb-todo",
+      });
       if (!res) {
         setError("Taking too long to reach RentBamboo — reload the extension and try again.");
         return;
@@ -159,6 +178,8 @@ export function Popup() {
           // First-run moment: no RentBamboo tab is open yet. Not an error —
           // a friendly setup step.
           setNeedsRbTab(true);
+        } else if (res?.status === 401) {
+          setError("Couldn't load your queue — sign in to RentBamboo again, then retry.");
         } else {
           setError(
             res?.reason
@@ -169,6 +190,7 @@ export function Popup() {
       } else {
         const g = res.data?.groups ?? [];
         setGroups(g);
+        setUpdateInfo(res.data?.update ?? null);
         // Keep the previously selected team if it's still present, else first.
         if (!g.some((x) => x.teamId === activeTeamId)) {
           setActiveTeamId(g[0]?.teamId ?? null);
@@ -243,8 +265,11 @@ export function Popup() {
 
   const sendLog = async () => {
     try {
+      // Up to 50 entries upload sequentially — the default 8s timeout is too
+      // short and would show a failure toast while the upload is still going.
       const res = await send<{ ok?: boolean; sent?: number; failed?: number; reason?: string } | undefined>(
         { type: "log-send" },
+        60_000,
       );
       setStatus(
         res?.ok
@@ -280,6 +305,40 @@ export function Popup() {
     init();
   }, []);
 
+  useEffect(() => {
+    try {
+      // No "management" permission needed for getSelf(): tells us whether this
+      // is a store install (auto-updates) or an unpacked zip (manual reload).
+      chrome.management
+        ?.getSelf?.()
+        .then((info) => {
+          if (info?.installType === "development") setIsUnpacked(true);
+        })
+        .catch(() => {});
+    } catch {
+      // management API unavailable — treat as a store install
+    }
+    chrome.storage.local
+      .get("dismissedUpdateVersion")
+      .then((r) => {
+        if (typeof r.dismissedUpdateVersion === "string") {
+          setDismissedUpdate(r.dismissedUpdateVersion);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const dismissUpdate = async () => {
+    const latest = updateInfo?.latestVersion;
+    if (!latest) return;
+    setDismissedUpdate(latest);
+    try {
+      await chrome.storage.local.set({ dismissedUpdateVersion: latest });
+    } catch {
+      // storage unavailable — the banner just stays hidden for this session
+    }
+  };
+
   const toggleLocal = async (on: boolean) => {
     const base = on ? LOCAL_BASE : PROD_BASE;
     await send({ type: "set-rb-base", base });
@@ -305,18 +364,25 @@ export function Popup() {
         delivered?: boolean;
         tabUrl?: string;
         lastError?: string;
-      } | undefined>({
-        type: "post-listing",
-        row: {
-          listingId: row.listingId,
-          action: row.action,
-          payload: row.payload,
-          fbItemId: row.fbItemId,
-          fbListingUrl: row.fbListingUrl,
-          teamId: activeGroup?.teamId,
-          accountId: activeGroup?.accountId,
+      } | undefined>(
+        {
+          type: "post-listing",
+          row: {
+            listingId: row.listingId,
+            action: row.action,
+            payload: row.payload,
+            fbItemId: row.fbItemId,
+            fbListingUrl: row.fbListingUrl,
+            teamId: activeGroup?.teamId,
+            accountId: activeGroup?.accountId,
+          },
         },
-      });
+        // Claim + photo download + opening the FB composer and waiting for its
+        // bridge can exceed the default 8s. Timing out early showed "the
+        // extension didn't respond" and invited a duplicate click while the
+        // post was in fact starting.
+        120_000,
+      );
       if (!res) {
         setError("The extension didn't respond — reload it and retry.");
       } else if (!res.ok) {
@@ -337,6 +403,38 @@ export function Popup() {
         RentBamboo <em>Marketplace</em>
       </p>
       <p className="rb-sub">your listings, ready to post</p>
+
+      {updateAvailable && updateUrl && (
+        <div className="rb-update-banner" role="status">
+          <div className="rb-update-copy">
+            <strong>Update available</strong>
+            <span>
+              You&apos;re on v{version}. Update to v{updateInfo?.latestVersion} to keep posting
+              reliably.
+            </span>
+          </div>
+          <div className="rb-update-actions">
+            <a
+              className="rb-update-btn"
+              href={updateUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => void dismissUpdate()}
+            >
+              {isUnpacked ? "Download zip" : "Update"}
+            </a>
+            <button
+              type="button"
+              className="rb-update-dismiss"
+              onClick={() => void dismissUpdate()}
+              aria-label="Dismiss update notice"
+              title="Dismiss"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="rb-pager-dots" aria-hidden="true">
         {PAGE_LABELS.map((label, i) => (

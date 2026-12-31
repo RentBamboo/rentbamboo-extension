@@ -160,4 +160,22 @@ describe("log upload", () => {
     expect(typeof attrs.nested).toBe("string");
     expect(String(post?.body.message).length).toBeGreaterThan(0);
   });
+
+  it("redacts Clerk sign-in tickets embedded in error text", async () => {
+    await log("warn", "rb", {
+      path: "/api/marketplace/extension/todo",
+      reason:
+        "tab 1 (http://localhost:3000/sign-in?__clerk_ticket=eyJhbGciOi.abc.def): timed out",
+    });
+    await sendLogToRb();
+
+    const post = posts.find(
+      (p) =>
+        p.path === "/api/marketplace/extension/log" && p.body.event === "rb",
+    );
+    expect(post).toBeTruthy();
+    const serialized = JSON.stringify(post?.body);
+    expect(serialized).not.toContain("eyJhbGciOi.abc.def");
+    expect(serialized).toContain("__clerk_ticket=[redacted]");
+  });
 });

@@ -583,6 +583,26 @@ describe("install token auth (direct API without an RB tab)", () => {
     expect(init.headers).toMatchObject({ Authorization: "Bearer tok-1" });
   });
 
+  it("sends the manifest version on the todo request (update banner/notice)", async () => {
+    const chromeStub = makeChrome({
+      localStore: { rbExtToken: "tok-1" },
+      tabs: [],
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ message: "OK", status: 200, data: { groups: [], update: {} } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getTodo();
+
+    expect(res.ok).toBe(true);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(
+      "https://rentbamboo.com/api/marketplace/extension/todo?version=0.0.0",
+    );
+  });
+
   it("no token + RB tab: bootstraps a token once via the bridge, then uses direct fetch", async () => {
     const chromeStub = makeChrome({
       tabs: [RB_TAB],
@@ -808,8 +828,70 @@ describe("install token auth (direct API without an RB tab)", () => {
     expect(res).toMatchObject({ ok: true, data: { value: 5 } });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(chromeStub.tabs.query).not.toHaveBeenCalled();
-    const [tokenUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [tokenUrl, tokenInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(tokenUrl).toBe("https://rentbamboo.com/api/marketplace/extension/token");
+    // The bootstrap carries the install id so each Chrome profile keeps its
+    // own token instead of rotating the member's other installs.
+    const body = JSON.parse(String(tokenInit.body)) as { installId?: string };
+    expect(typeof body.installId).toBe("string");
+    expect(body.installId).toBeTruthy();
+  });
+
+  it("property links: a 401 on the direct fetch keeps the token and falls back to the bridge (no rotation)", async () => {
+    const chromeStub = makeChrome({
+      localStore: { rbExtToken: "tok-1" },
+      tabs: [RB_TAB],
+    });
+    vi.stubGlobal("chrome", chromeStub);
+    // Old backend: insert-links only accepts the Clerk session, so the bearer
+    // direct call 401s. That must NOT clear/rotate the good install token.
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ message: "Unauthorized", status: 401, data: null }, 401),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await sw.getPropertyLinks("t1");
+
+    expect(res).toMatchObject({ ok: true });
+    const store = (await chromeStub.storage.local.get("rbExtToken")) as {
+      rbExtToken?: string;
+    };
+    expect(store.rbExtToken).toBe("tok-1");
+    // Only the one direct attempt hit fetch — no token bootstrap, no rotation.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/marketplace/extension/token"),
+      ),
+    ).toBe(false);
+    // The bridge answered the call instead.
+    expect(
+      chromeStub.__fetches.some((f) =>
+        f.url.includes("/api/teams/properties/insert-links"),
+      ),
+    ).toBe(true);
+  });
+
+  it("concurrent calls with no token share one bootstrap (no rotation race)", async () => {
+    const chromeStub = makeChrome({ tabs: [] });
+    vi.stubGlobal("chrome", chromeStub);
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/marketplace/extension/token")) {
+        return jsonResponse({ message: "OK", status: 200, data: { token: "tok-shared" } });
+      }
+      expect(init?.headers).toMatchObject({ Authorization: "Bearer tok-shared" });
+      return jsonResponse({ message: "OK", status: 200, data: { ok: true } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const [a, b] = await Promise.all([sw.getState(), sw.getState()]);
+
+    expect(a).toMatchObject({ ok: true });
+    expect(b).toMatchObject({ ok: true });
+    const tokenCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/api/marketplace/extension/token"),
+    );
+    expect(tokenCalls).toHaveLength(1);
   });
 });
 

@@ -104,6 +104,17 @@ async function directRbFetch<T>(
 }
 
 /**
+ * Token bootstrap request body. The install id lets the backend keep one
+ * active token per install (browser profile) instead of one per member, so
+ * two installs signed into the same RentBamboo account never rotate each
+ * other's token.
+ */
+async function bootstrapBody(): Promise<string> {
+  const installId = await getInstallId().catch(() => undefined);
+  return JSON.stringify(installId ? { installId } : {});
+}
+
+/**
  * Exchange the member's live RB-tab session for an install token via the
  * same-origin bridge. Returns null when the endpoint isn't available yet or
  * no bridge answers — callers then keep using the bridge path.
@@ -113,6 +124,7 @@ async function bootstrapExtToken(
   tabs: chrome.tabs.Tab[],
 ): Promise<string | null> {
   const url = `${base}/api/marketplace/extension/token`;
+  const requestBody = await bootstrapBody();
   for (const tab of tabs) {
     try {
       await ensureRbBridge(tab.id!);
@@ -124,7 +136,7 @@ async function bootstrapExtToken(
       }>(tab.id!, {
         type: "rb-fetch",
         url,
-        init: { method: "POST", body: "{}" },
+        init: { method: "POST", body: requestBody },
       });
       if (!res || res.error || !res.ok) continue;
       const body = res.body as
@@ -159,6 +171,7 @@ async function bootstrapExtToken(
  */
 async function bootstrapExtTokenDirect(base: string): Promise<string | null> {
   const url = `${base}/api/marketplace/extension/token`;
+  const requestBody = await bootstrapBody();
   const asToken = (body: unknown): string | null => {
     const b = body as { data?: { token?: unknown }; token?: unknown } | null;
     const t = b?.data?.token ?? b?.token;
@@ -175,7 +188,7 @@ async function bootstrapExtTokenDirect(base: string): Promise<string | null> {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: requestBody,
     });
     if (res.ok) {
       const token = asToken(await res.json().catch(() => null));
@@ -198,7 +211,7 @@ async function bootstrapExtTokenDirect(base: string): Promise<string | null> {
           "Content-Type": "application/json",
           "x-rb-session-cookies": header.slice(0, 8000),
         },
-        body: "{}",
+        body: requestBody,
       });
       if (res.ok) {
         const token = asToken(await res.json().catch(() => null));
@@ -212,6 +225,38 @@ async function bootstrapExtTokenDirect(base: string): Promise<string | null> {
   return null;
 }
 
+/**
+ * Mint (or reuse) the install token, deduped across concurrent callers.
+ *
+ * Every bootstrap rotates the token stored for this install, so two
+ * overlapping bootstraps (popup + heartbeat + auto-publish alarm all fire at
+ * once) would invalidate each other's token and leave every caller 401ing in
+ * a loop. All callers share one in-flight bootstrap, and a caller whose stale
+ * token was already replaced by another caller reuses the new token instead
+ * of minting yet another one.
+ */
+let tokenBootstrapInFlight: Promise<string | null> | null = null;
+
+async function getFreshExtToken(base: string, staleToken: string | null): Promise<string | null> {
+  const current = await getExtToken();
+  if (current && current !== staleToken) return current;
+  if (!tokenBootstrapInFlight) {
+    tokenBootstrapInFlight = (async () => {
+      try {
+        if (staleToken) await clearExtToken();
+        const direct = await bootstrapExtTokenDirect(base);
+        if (direct) return direct;
+        const tabs = await findRbTabs(base);
+        if (!tabs.length) return null;
+        return await bootstrapExtToken(base, tabs);
+      } finally {
+        tokenBootstrapInFlight = null;
+      }
+    })();
+  }
+  return tokenBootstrapInFlight;
+}
+
 /* ── RB API client ─────────────────────────────────────────────── */
 
 interface ApiResult<T> {
@@ -221,56 +266,72 @@ interface ApiResult<T> {
   reason?: string;
 }
 
+/** Extension-auth API surface: accepts the install bearer token. */
+function isExtensionApi(path: string): boolean {
+  return path.startsWith("/api/marketplace/extension/");
+}
+
+/**
+ * Routes that can ride a stored install token. The property-links route
+ * accepts it on current backends, but older backends 401 a bearer there —
+ * that must fall back to the bridge WITHOUT rotating a perfectly good token.
+ */
+function acceptsStoredToken(path: string): boolean {
+  return isExtensionApi(path) || path.startsWith("/api/teams/properties/insert-links");
+}
+
 async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const base = await getRbBase();
     const url = `${base}${path}`;
+    const extensionApi = isExtensionApi(path);
 
     // 1. Bearer-token direct fetch: works with no RentBamboo tab open.
-    let token = await getExtToken();
-    if (token) {
-      const direct = await directRbFetch<T>(url, init, token);
-      if (direct.status !== 401) return direct.result;
-      await clearExtToken();
-      token = null;
-      await log("warn", "rb-token", { event: "unauthorized", path });
-    }
-
-    // 2. Unattended bootstrap: the member's RentBamboo cookies in this Chrome
-    // profile are enough to mint the install token — no open RB tab needed.
-    // This is what makes "install once, close every tab" keep working.
-    if (!token) {
-      const boot = await bootstrapExtTokenDirect(base);
-      if (boot) {
-        const direct = await directRbFetch<T>(url, init, boot);
+    if (acceptsStoredToken(path)) {
+      const token = await getExtToken();
+      if (token) {
+        const direct = await directRbFetch<T>(url, init, token);
         if (direct.status !== 401) return direct.result;
-        await clearExtToken();
-        token = null;
         await log("warn", "rb-token", { event: "unauthorized", path });
+        // Only extension-auth routes accept the install token; a 401 on any
+        // other route (old backend) says nothing about the token's validity,
+        // so keep it and let the bridge answer.
+        if (extensionApi) {
+          // 2. Unattended bootstrap: the member's RentBamboo cookies in this
+          // Chrome profile (then an open RB tab) mint a fresh token — no open
+          // tab needed. Deduped so concurrent callers never rotate each
+          // other's token.
+          const fresh = await getFreshExtToken(base, token);
+          if (fresh) {
+            const retry = await directRbFetch<T>(url, init, fresh);
+            if (retry.status !== 401) return retry.result;
+            await log("warn", "rb-token", { event: "unauthorized", path });
+            const stored = await getExtToken();
+            if (stored === fresh) await clearExtToken();
+          }
+        }
+      } else if (extensionApi) {
+        // No token yet: bootstrap from cookies, then an open RB tab.
+        const boot = await getFreshExtToken(base, null);
+        if (boot) {
+          const direct = await directRbFetch<T>(url, init, boot);
+          if (direct.status !== 401) return direct.result;
+          await log("warn", "rb-token", { event: "unauthorized", path });
+          const stored = await getExtToken();
+          if (stored === boot) await clearExtToken();
+        }
       }
     }
 
     // 3. Fallback: an open RentBamboo tab answers through the same-origin
-    // bridge and can bootstrap a token (also covers a profile with no RB
-    // cookies — the member only needs to open the app once).
+    // bridge (an already-open tab can also bootstrap a token — the member
+    // only needs to open the app once).
     const tabs = await findRbTabs(base);
     if (!tabs.length) {
       return { ok: false, status: 0, data: null, reason: "no-rb-tab" };
     }
 
-    // Bootstrap once via the RB-tab bridge (also re-bootstraps once after a
-    // 401), then use the direct token path.
-    if (!token) {
-      const boot = await bootstrapExtToken(base, tabs);
-      if (boot) {
-        const direct = await directRbFetch<T>(url, init, boot);
-        if (direct.status !== 401) return direct.result;
-        await clearExtToken();
-        await log("warn", "rb-token", { event: "unauthorized", path });
-      }
-    }
-
-    // 3. Bridge fallback: same-origin fetch rides the member's Clerk session.
+    // Bridge fallback: same-origin fetch rides the member's Clerk session.
     let lastError = "no bridge listener in any RB tab";
     for (const tab of tabs) {
       try {
@@ -284,7 +345,7 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
           },
         );
         if (!res) {
-          lastError = `tab ${tab.id} (${tab.url}) answered but bridge missing`;
+          lastError = `tab ${tab.id} (${redactUrl(tab.url ?? "")}) answered but bridge missing`;
           continue;
         }
         if (res.error) {
@@ -298,7 +359,7 @@ async function rbRaw<T>(path: string, init?: RequestInit): Promise<ApiResult<T>>
         // Unwrap the RB envelope: routes answer { message, status, data }.
         return { ok: true, status: res.status, data: unwrapEnvelope<T>(body) };
       } catch (e) {
-        lastError = `tab ${tab.id} (${tab.url}): ${(e as Error).message}`;
+        lastError = `tab ${tab.id} (${redactUrl(tab.url ?? "")}): ${(e as Error).message}`;
       }
     }
     return { ok: false, status: 0, data: null, reason: lastError };
@@ -401,7 +462,12 @@ export async function getState() {
 }
 
 export async function getTodo() {
-  return rb<unknown>("/api/marketplace/extension/todo");
+  // Version in the query lets the backend tell current clients (update banner
+  // from the response) apart from legacy clients (update notice in capNote).
+  // Query works on both the direct bearer path and the RB-tab bridge.
+  const version = getManifestVersion();
+  const query = version !== "unknown" ? `?version=${encodeURIComponent(version)}` : "";
+  return rb<unknown>(`/api/marketplace/extension/todo${query}`);
 }
 
 export async function getPropertyLinks(teamId: string) {

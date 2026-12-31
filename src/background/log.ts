@@ -95,7 +95,7 @@ export function redactString(input: string, maxLen = 500): string {
   return String(input ?? "")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
-      /\b(access_token|refresh_token|token|secret|password|passwd|cookie|session|__session|__client_uat|api[_-]?key)"?(\s*[=:]\s*)"?([^"&\s,}]+)"?/gi,
+      /\b(access_token|refresh_token|__clerk_ticket|token|secret|password|passwd|cookie|session|__session|__client_uat|api[_-]?key)"?(\s*[=:]\s*)"?([^"&\s,}]+)"?/gi,
       "$1$2[redacted]",
     )
     .slice(0, maxLen);

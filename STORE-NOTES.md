@@ -1,6 +1,6 @@
 # Chrome Web Store listing notes
 
-**Current version:** 0.5.12
+**Current version:** 0.5.14
 
 ## Name
 
@@ -9,6 +9,15 @@ RentBamboo — Facebook Marketplace
 ## Description
 
 Post your RentBamboo rental listings to Facebook Marketplace in one click. The extension fills Facebook's rental composer with the listing's details and photos from your RentBamboo posting queue, on your own logged-in Facebook session. You review and click Publish yourself — or, if your team turns on **Automatic Facebook posting** or **Facebook draft creation** in RentBamboo, the extension runs unattended: it publishes listings automatically, or saves them as drafts in your Facebook account for you to publish from the Facebook app. Built for property managers who list on RentBamboo.
+
+## What changed in 0.5.14
+
+- **Fixed the repeated 401 loop ("Couldn't load your queue (401)"):** property links no longer clear or rotate a valid install token when the backend rejects it, a stored token is reused when another call already refreshed it, and concurrent requests share one token bootstrap instead of rotating each other's token. Installs without a RentBamboo tab open also bootstrap directly from the browser's RentBamboo cookies (0.5.13, included here).
+- **One install token per browser profile:** the extension sends its install id when bootstrapping, so two Chrome profiles signed into the same RentBamboo account no longer invalidate each other's token.
+- **Clearer 401 message:** the popup now says the RentBamboo session expired and asks you to sign in again instead of showing a raw 401.
+- **Posting no longer false-times-out:** the popup waits up to 120 seconds for the claim + composer handoff (the old 8-second timeout showed "The extension didn't respond" while the post was still starting).
+- **Update banner:** the popup shows an "Update available" banner (with a link to the Chrome Web Store or the latest zip for unpacked installs) when a newer extension release exists.
+- **Log privacy:** Clerk sign-in tickets that can appear in tab URLs are redacted before logs are stored or uploaded.
 
 ## What changed in 0.5.12
 

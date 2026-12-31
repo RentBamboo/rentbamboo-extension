@@ -56,6 +56,68 @@ html, body {
   margin: 0 0 14px;
 }
 
+/* update banner — shown across the pager pages when a newer build exists */
+.rb-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--rb-sage-wash);
+  border-left: 3px solid var(--rb-sage);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 0 0 10px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--rb-ink);
+  flex-shrink: 0;
+  animation: rb-fade-in 200ms var(--rb-ease-out);
+}
+.rb-update-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.rb-update-copy strong {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--rb-sage-dark);
+}
+.rb-update-copy span {
+  color: var(--rb-muted-2);
+}
+.rb-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.rb-update-btn {
+  background: var(--rb-sage);
+  color: #fff;
+  text-decoration: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+  transition: background 150ms ease, transform 150ms ease;
+}
+.rb-update-btn:hover { background: var(--rb-sage-deep); }
+.rb-update-btn:active { transform: scale(0.97); }
+.rb-update-dismiss {
+  border: 0;
+  background: transparent;
+  color: var(--rb-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.rb-update-dismiss:hover { background: var(--rb-hairline); color: var(--rb-ink); }
+
 /* diagnostics line (bridge + FB account) — quiet, always present */
 .rb-meta {
   display: flex;
